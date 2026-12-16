@@ -1,0 +1,96 @@
+@import "tailwindcss";
+@import "../styles/tokens.css";
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-navy-deep: var(--navy-deep);
+  --color-danger: var(--danger);
+  --color-success-text: var(--success-text);
+
+  --color-status-compliance-bg: var(--status-compliance-bg);
+  --color-status-compliance-fg: var(--status-compliance-fg);
+  --color-status-ofi-bg: var(--status-ofi-bg);
+  --color-status-ofi-fg: var(--status-ofi-fg);
+  --color-status-minor-bg: var(--status-minor-bg);
+  --color-status-minor-fg: var(--status-minor-fg);
+  --color-status-major-bg: var(--status-major-bg);
+  --color-status-major-fg: var(--status-major-fg);
+  --color-status-notcompliance-bg: var(--status-notcompliance-bg);
+  --color-status-notcompliance-fg: var(--status-notcompliance-fg);
+
+  --color-heat-0: var(--heat-0);
+  --color-heat-25: var(--heat-25);
+  --color-heat-50: var(--heat-50);
+  --color-heat-75: var(--heat-75);
+  --color-heat-100: var(--heat-100);
+
+  --radius-control: var(--radius-control);
+  --radius-panel: var(--radius-panel);
+
+  --font-sans: var(--font-sans), system-ui, sans-serif;
+  --font-serif: var(--font-serif), Georgia, serif;
+}
+
+nextjs-portal {
+  display: none !important;
+}
+
+@layer base {
+  html {
+    background-color: var(--paper);
+    color: var(--ink);
+    font-size: 15px;
+  }
+
+  body {
+    background-color: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans), system-ui, sans-serif;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2 {
+    font-family: var(--font-serif), Georgia, serif;
+    color: var(--ink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.na-hatch {
+  background-color: var(--surface);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--line),
+    var(--line) 1px,
+    transparent 1px,
+    transparent 6px
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,553 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum RecordStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum PeriodStatus {
+  DRAFT
+  OPEN
+  CLOSED
+}
+
+enum AssessmentStatus {
+  DRAFT
+  SUBMITTED
+  IN_REVIEW
+  NEEDS_REVISION
+  COMPLETED
+}
+
+enum AuditorSlot {
+  PRIMARY
+  SECONDARY
+}
+
+enum ReviewDecision {
+  APPROVED
+  SCORE_CHANGED
+  REVISION_REQUESTED
+}
+
+enum EvidenceType {
+  FILE
+  LINK
+}
+
+enum FindingStatusCode {
+  COMPLIANCE
+  OFI
+  MINOR_NC
+  MAJOR_NC
+  NOT_COMPLIANCE
+}
+
+enum FindingFollowUpStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_VERIFICATION
+  CLOSED
+}
+
+enum OrgUnitType {
+  DIRECTORATE
+  DIVISION
+  DEPARTMENT
+}
+
+model OrgUnit {
+  id              String               @id @default(cuid())
+  parentId        String?              @map("parent_id")
+  type            OrgUnitType
+  code            String               @unique
+  name            String
+  isAuditable     Boolean              @default(false) @map("is_auditable")
+  isActive        Boolean              @default(true) @map("is_active")
+  createdById     String?              @map("created_by_id")
+  createdAt       DateTime             @default(now()) @map("created_at")
+  updatedAt       DateTime             @updatedAt @map("updated_at")
+  parent          OrgUnit?             @relation("OrgUnitHierarchy", fields: [parentId], references: [id])
+  children        OrgUnit[]            @relation("OrgUnitHierarchy")
+  auditees        UserOrgUnit[]
+  questionTargets QuestionTargetUnit[]
+  assessments     Assessment[]
+
+  @@index([parentId])
+  @@index([type, isAuditable, isActive])
+  @@map("org_units")
+}
+
+model User {
+  id                 String               @id @default(cuid())
+  email              String               @unique
+  name               String
+  passwordHash       String               @map("password_hash")
+  isAdmin            Boolean              @default(false) @map("is_admin")
+  isActive           Boolean              @default(true) @map("is_active")
+  mustChangePassword Boolean              @default(false) @map("must_change_password")
+  createdById        String?              @map("created_by_id")
+  createdAt          DateTime             @default(now()) @map("created_at")
+  updatedAt          DateTime             @updatedAt @map("updated_at")
+  sessions           UserSession[]
+  orgUnits           UserOrgUnit[]
+  competencies       AuditorCompetency[]
+  auditorAssignments AssessmentAuditor[]
+  auditLogs          AuditLog[]           @relation("AuditLogActor")
+  inviteTokens       PasswordSetupToken[]
+
+  @@map("users")
+}
+
+model UserSession {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  tokenHash String   @unique @map("token_hash")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("user_sessions")
+}
+
+model PasswordSetupToken {
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_setup_tokens")
+}
+
+model LoginAttempt {
+  id        String   @id @default(cuid())
+  email     String
+  ipAddress String   @map("ip_address")
+  succeeded Boolean
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([email, createdAt])
+  @@index([ipAddress, createdAt])
+  @@map("login_attempts")
+}
+
+model UserOrgUnit {
+  id          String   @id @default(cuid())
+  userId      String   @map("user_id")
+  orgUnitId   String   @map("org_unit_id")
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orgUnit     OrgUnit  @relation(fields: [orgUnitId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, orgUnitId])
+  @@index([orgUnitId])
+  @@map("user_org_units")
+}
+
+model IsoStandard {
+  id                  String              @id @default(cuid())
+  code                String              @unique
+  name                String
+  version             String
+  description         String?
+  isActive            Boolean             @default(true) @map("is_active")
+  createdById         String?             @map("created_by_id")
+  createdAt           DateTime            @default(now()) @map("created_at")
+  updatedAt           DateTime            @updatedAt @map("updated_at")
+  categories          Category[]
+  clauses             Clause[]
+  questions           Question[]
+  auditorCompetencies AuditorCompetency[]
+  periodStandards     PeriodStandard[]
+  assessments         Assessment[]
+
+  @@map("iso_standards")
+}
+
+model AuditorCompetency {
+  id          String      @id @default(cuid())
+  userId      String      @map("user_id")
+  standardId  String      @map("standard_id")
+  createdById String?     @map("created_by_id")
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  standard    IsoStandard @relation(fields: [standardId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, standardId])
+  @@index([standardId])
+  @@map("auditor_competencies")
+}
+
+model Category {
+  id          String       @id @default(cuid())
+  standardId  String       @map("standard_id")
+  code        String
+  name        String
+  sortOrder   Int          @default(0) @map("sort_order")
+  status      RecordStatus @default(ACTIVE)
+  createdById String?      @map("created_by_id")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+  standard    IsoStandard  @relation(fields: [standardId], references: [id])
+  clauses     Clause[]
+  questions   Question[]
+
+  @@unique([standardId, code])
+  @@index([standardId, sortOrder])
+  @@map("categories")
+}
+
+model Clause {
+  id          String       @id @default(cuid())
+  standardId  String       @map("standard_id")
+  categoryId  String       @map("category_id")
+  parentId    String?      @map("parent_id")
+  code        String
+  title       String
+  sortOrder   Int          @default(0) @map("sort_order")
+  status      RecordStatus @default(ACTIVE)
+  createdById String?      @map("created_by_id")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+  standard    IsoStandard  @relation(fields: [standardId], references: [id])
+  category    Category     @relation(fields: [categoryId], references: [id])
+  parent      Clause?      @relation("ClauseHierarchy", fields: [parentId], references: [id])
+  children    Clause[]     @relation("ClauseHierarchy")
+  questions   Question[]
+
+  @@unique([standardId, code])
+  @@index([standardId, categoryId, sortOrder])
+  @@map("clauses")
+}
+
+model Question {
+  id               String               @id @default(cuid())
+  standardId       String               @map("standard_id")
+  categoryId       String               @map("category_id")
+  clauseId         String               @map("clause_id")
+  text             String
+  weight           Float                @default(1)
+  evidenceGuidance String?              @map("evidence_guidance")
+  allowNa          Boolean              @default(false) @map("allow_na")
+  allUnits         Boolean              @default(false) @map("all_units")
+  sortOrder        Int                  @default(0) @map("sort_order")
+  status           RecordStatus         @default(ACTIVE)
+  createdById      String?              @map("created_by_id")
+  createdAt        DateTime             @default(now()) @map("created_at")
+  updatedAt        DateTime             @updatedAt @map("updated_at")
+  standard         IsoStandard          @relation(fields: [standardId], references: [id])
+  category         Category             @relation(fields: [categoryId], references: [id])
+  clause           Clause               @relation(fields: [clauseId], references: [id])
+  options          QuestionOption[]
+  targets          QuestionTargetUnit[]
+  snapshots        AssessmentQuestion[]
+
+  @@index([standardId, categoryId, status])
+  @@index([clauseId])
+  @@map("questions")
+}
+
+model QuestionOption {
+  id          String       @id @default(cuid())
+  questionId  String       @map("question_id")
+  label       String
+  score       Float
+  sortOrder   Int          @default(0) @map("sort_order")
+  status      RecordStatus @default(ACTIVE)
+  createdById String?      @map("created_by_id")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+  question    Question     @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@index([questionId, sortOrder])
+  @@map("question_options")
+}
+
+model QuestionTargetUnit {
+  id         String   @id @default(cuid())
+  questionId String   @map("question_id")
+  orgUnitId  String   @map("org_unit_id")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  question   Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  orgUnit    OrgUnit  @relation(fields: [orgUnitId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, orgUnitId])
+  @@index([orgUnitId])
+  @@map("question_target_units")
+}
+
+model FindingStatusConfig {
+  id              String            @id @default(cuid())
+  code            FindingStatusCode @unique
+  label           String
+  point           Int
+  definition      String
+  requiredAction  String            @map("required_action")
+  requiresNca     Boolean           @default(false) @map("requires_nca")
+  requiresReAudit Boolean           @default(false) @map("requires_re_audit")
+  sortOrder       Int               @default(0) @map("sort_order")
+  createdAt       DateTime          @default(now()) @map("created_at")
+  updatedAt       DateTime          @updatedAt @map("updated_at")
+  findings        Finding[]
+
+  @@map("finding_status_configs")
+}
+
+model AppSetting {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  value       String
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("app_settings")
+}
+
+model Period {
+  id          String           @id @default(cuid())
+  name        String           @unique
+  year        Int
+  startDate   DateTime         @map("start_date") @db.Date
+  endDate     DateTime         @map("end_date") @db.Date
+  status      PeriodStatus     @default(DRAFT)
+  openedAt    DateTime?        @map("opened_at")
+  closedAt    DateTime?        @map("closed_at")
+  createdById String?          @map("created_by_id")
+  createdAt   DateTime         @default(now()) @map("created_at")
+  updatedAt   DateTime         @updatedAt @map("updated_at")
+  standards   PeriodStandard[]
+  assessments Assessment[]
+
+  @@index([status, year])
+  @@map("periods")
+}
+
+model PeriodStandard {
+  id         String      @id @default(cuid())
+  periodId   String      @map("period_id")
+  standardId String      @map("standard_id")
+  createdAt  DateTime    @default(now()) @map("created_at")
+  updatedAt  DateTime    @updatedAt @map("updated_at")
+  period     Period      @relation(fields: [periodId], references: [id], onDelete: Cascade)
+  standard   IsoStandard @relation(fields: [standardId], references: [id])
+
+  @@unique([periodId, standardId])
+  @@map("period_standards")
+}
+
+model Assessment {
+  id              String               @id @default(cuid())
+  periodId        String               @map("period_id")
+  standardId      String               @map("standard_id")
+  orgUnitId       String               @map("org_unit_id")
+  status          AssessmentStatus     @default(DRAFT)
+  leadAuditeeName String?              @map("lead_auditee_name")
+  auditDate       DateTime?            @map("audit_date") @db.Date
+  auditTimeSlot   String?              @map("audit_time_slot")
+  location        String?
+  room            String?
+  submittedAt     DateTime?            @map("submitted_at")
+  completedAt     DateTime?            @map("completed_at")
+  createdById     String?              @map("created_by_id")
+  createdAt       DateTime             @default(now()) @map("created_at")
+  updatedAt       DateTime             @updatedAt @map("updated_at")
+  period          Period               @relation(fields: [periodId], references: [id])
+  standard        IsoStandard          @relation(fields: [standardId], references: [id])
+  orgUnit         OrgUnit              @relation(fields: [orgUnitId], references: [id])
+  auditors        AssessmentAuditor[]
+  questions       AssessmentQuestion[]
+
+  @@unique([periodId, standardId, orgUnitId])
+  @@index([orgUnitId, status])
+  @@index([periodId, standardId])
+  @@map("assessments")
+}
+
+model AssessmentAuditor {
+  id           String      @id @default(cuid())
+  assessmentId String      @map("assessment_id")
+  userId       String      @map("user_id")
+  slot         AuditorSlot
+  createdById  String?     @map("created_by_id")
+  createdAt    DateTime    @default(now()) @map("created_at")
+  updatedAt    DateTime    @updatedAt @map("updated_at")
+  assessment   Assessment  @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  user         User        @relation(fields: [userId], references: [id])
+
+  @@unique([assessmentId, slot])
+  @@unique([assessmentId, userId])
+  @@index([userId])
+  @@map("assessment_auditors")
+}
+
+model AssessmentQuestion {
+  id               String                     @id @default(cuid())
+  assessmentId     String                     @map("assessment_id")
+  sourceQuestionId String?                    @map("source_question_id")
+  categoryCode     String                     @map("category_code")
+  categoryName     String                     @map("category_name")
+  categoryOrder    Int                        @default(0) @map("category_order")
+  clauseCode       String                     @map("clause_code")
+  clauseTitle      String                     @map("clause_title")
+  questionText     String                     @map("question_text")
+  evidenceGuidance String?                    @map("evidence_guidance")
+  weight           Float                      @default(1)
+  allowNa          Boolean                    @default(false) @map("allow_na")
+  sortOrder        Int                        @default(0) @map("sort_order")
+  createdAt        DateTime                   @default(now()) @map("created_at")
+  updatedAt        DateTime                   @updatedAt @map("updated_at")
+  assessment       Assessment                 @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  sourceQuestion   Question?                  @relation(fields: [sourceQuestionId], references: [id], onDelete: SetNull)
+  options          AssessmentQuestionOption[]
+  answer           Answer?
+
+  @@index([assessmentId, categoryOrder, sortOrder])
+  @@map("assessment_questions")
+}
+
+model AssessmentQuestionOption {
+  id                   String             @id @default(cuid())
+  assessmentQuestionId String             @map("assessment_question_id")
+  label                String
+  score                Float
+  sortOrder            Int                @default(0) @map("sort_order")
+  createdAt            DateTime           @default(now()) @map("created_at")
+  updatedAt            DateTime           @updatedAt @map("updated_at")
+  assessmentQuestion   AssessmentQuestion @relation(fields: [assessmentQuestionId], references: [id], onDelete: Cascade)
+  selfAnswers          Answer[]           @relation("AnswerSelfOption")
+  validatedAnswers     Answer[]           @relation("AnswerValidatedOption")
+
+  @@index([assessmentQuestionId, sortOrder])
+  @@map("assessment_question_options")
+}
+
+model Answer {
+  id                   String                    @id @default(cuid())
+  assessmentQuestionId String                    @unique @map("assessment_question_id")
+  selfOptionId         String?                   @map("self_option_id")
+  selfFindingStatusCode FindingStatusCode?       @map("self_finding_status_code")
+  validatedOptionId    String?                   @map("validated_option_id")
+  currentCondition     String?                   @map("current_condition")
+  isNa                 Boolean                   @default(false) @map("is_na")
+  naReason             String?                   @map("na_reason")
+  naApproved           Boolean?                  @map("na_approved")
+  reviewDecision       ReviewDecision?           @map("review_decision")
+  reviewNote           String?                   @map("review_note")
+  reviewedById         String?                   @map("reviewed_by_id")
+  reviewedAt           DateTime?                 @map("reviewed_at")
+  version              Int                       @default(1)
+  createdById          String?                   @map("created_by_id")
+  createdAt            DateTime                  @default(now()) @map("created_at")
+  updatedAt            DateTime                  @updatedAt @map("updated_at")
+  assessmentQuestion   AssessmentQuestion        @relation(fields: [assessmentQuestionId], references: [id], onDelete: Cascade)
+  selfOption           AssessmentQuestionOption? @relation("AnswerSelfOption", fields: [selfOptionId], references: [id])
+  validatedOption      AssessmentQuestionOption? @relation("AnswerValidatedOption", fields: [validatedOptionId], references: [id])
+  evidences            Evidence[]
+  finding              Finding?
+
+  @@map("answers")
+}
+
+model Evidence {
+  id            String       @id @default(cuid())
+  answerId      String?      @map("answer_id")
+  findingId     String?      @map("finding_id")
+  type          EvidenceType
+  originalName  String?      @map("original_name")
+  storageKey    String?      @map("storage_key")
+  mimeType      String?      @map("mime_type")
+  sizeBytes     Int?         @map("size_bytes")
+  url           String?
+  description   String?
+  isRejected    Boolean      @default(false) @map("is_rejected")
+  rejectionNote String?      @map("rejection_note")
+  createdById   String?      @map("created_by_id")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
+  answer        Answer?      @relation(fields: [answerId], references: [id], onDelete: Cascade)
+  finding       Finding?     @relation(fields: [findingId], references: [id], onDelete: Cascade)
+
+  @@index([answerId])
+  @@index([findingId])
+  @@map("evidences")
+}
+
+model Finding {
+  id             String                @id @default(cuid())
+  answerId       String                @unique @map("answer_id")
+  statusConfigId String                @map("status_config_id")
+  pointSnapshot  Int                   @map("point_snapshot")
+  description    String?
+  ncaDate        DateTime?             @map("nca_date") @db.Date
+  dueDate        DateTime?             @map("due_date") @db.Date
+  reAuditDate    DateTime?             @map("re_audit_date") @db.Date
+  mitigationPlan String?               @map("mitigation_plan")
+  picName        String?               @map("pic_name")
+  followUpStatus FindingFollowUpStatus @default(OPEN) @map("follow_up_status")
+  verifiedById   String?               @map("verified_by_id")
+  verifiedAt     DateTime?             @map("verified_at")
+  createdById    String?               @map("created_by_id")
+  createdAt      DateTime              @default(now()) @map("created_at")
+  updatedAt      DateTime              @updatedAt @map("updated_at")
+  answer         Answer                @relation(fields: [answerId], references: [id], onDelete: Cascade)
+  statusConfig   FindingStatusConfig   @relation(fields: [statusConfigId], references: [id])
+  evidences      Evidence[]
+  progressLogs   FindingProgress[]
+
+  @@index([statusConfigId])
+  @@index([followUpStatus, dueDate])
+  @@map("findings")
+}
+
+model FindingProgress {
+  id          String   @id @default(cuid())
+  findingId   String   @map("finding_id")
+  note        String
+  createdById String   @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  finding     Finding  @relation(fields: [findingId], references: [id], onDelete: Cascade)
+
+  @@index([findingId, createdAt])
+  @@map("finding_progress")
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorId      String?  @map("actor_id")
+  actorEmail   String?  @map("actor_email")
+  action       String
+  entityType   String   @map("entity_type")
+  entityId     String   @map("entity_id")
+  summary      String
+  metadataJson String?  @map("metadata_json")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+  actor        User?    @relation("AuditLogActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
+  @@index([createdAt])
+  @@map("audit_logs")
+}

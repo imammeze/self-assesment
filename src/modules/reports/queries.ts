@@ -1,0 +1,779 @@
+import { db } from "@/lib/db";
+import { evaluateAssessmentAccess, type SessionUser } from "@/lib/rbac";
+import {
+  evaluateAuditeeQuestionCompletion,
+  sortAssessmentQuestions,
+} from "@/modules/assessments";
+import { resolveOrgUnitPathNames } from "@/modules/organization";
+import {
+  calculateCrossDepartmentCategoryAverages,
+  calculateCrossDepartmentScore,
+  calculateFindingPointsSummary,
+  calculateStandardScores,
+  createEmptyFindingStatusCounts,
+  resolveEffectiveQuestionFindingStatus,
+  type CategoryComplianceAverage,
+  type FindingPointInput,
+  type ScoreSource,
+} from "@/modules/scoring";
+import type {
+  AssessmentStatusKey,
+  FindingFollowUpStatusKey,
+  FindingStatusKey,
+} from "@/lib/labels";
+
+export interface HeatmapCell {
+  departmentId: string;
+  departmentCode: string;
+  departmentName: string;
+  assessmentId: string;
+  categoryCode: string;
+  categoryName: string;
+  score: number | null;
+  answeredCount: number;
+  applicableCount: number;
+  scoreSource: ScoreSource;
+}
+
+export interface DepartmentFindingStatusCounts {
+  departmentId: string;
+  departmentCode: string;
+  departmentName: string;
+  counts: Record<FindingStatusKey, number>;
+}
+
+export interface AdminLiveChartsPayload {
+  periodId: string | null;
+  periodName: string | null;
+  periodYear: number | null;
+  standardId: string | null;
+  standardCode: string | null;
+  standardName: string | null;
+  overallCrossDepartmentScore: number | null;
+  categoryRadar: CategoryComplianceAverage[];
+  findingByDepartment: DepartmentFindingStatusCounts[];
+  updatedAt: string;
+}
+
+export interface AdminDashboardData {
+  periods: Array<{ id: string; name: string; year: number; status: string }>;
+  standards: Array<{ id: string; code: string; name: string }>;
+  selectedPeriodId: string | null;
+  selectedStandardId: string | null;
+  selectedPeriodName: string | null;
+  selectedPeriodYear: number | null;
+  selectedStandardCode: string | null;
+  selectedStandardName: string | null;
+  scoreSource: ScoreSource;
+  overallCrossDepartmentScore: number | null;
+  categories: Array<{ code: string; name: string }>;
+  departments: Array<{
+    id: string;
+    code: string;
+    name: string;
+    assessmentId: string;
+    overallScore: number | null;
+    status: AssessmentStatusKey;
+  }>;
+  cells: HeatmapCell[];
+  lowestCells: HeatmapCell[];
+  categoryRadar: CategoryComplianceAverage[];
+  findingByDepartment: DepartmentFindingStatusCounts[];
+  periodTrend: Array<{
+    periodId: string;
+    periodName: string;
+    overallScore: number | null;
+  }>;
+  findingSummary: ReturnType<typeof calculateFindingPointsSummary>;
+  overdueFindings: Array<{
+    id: string;
+    assessmentId: string;
+    departmentCode: string;
+    standardCode: string;
+    clauseCode: string;
+    statusCode: FindingStatusKey;
+    statusLabel: string;
+    point: number;
+    dueDate: string;
+    picName: string | null;
+    followUpStatus: FindingFollowUpStatusKey;
+  }>;
+}
+
+async function fetchAdminPeriodAssessments(periodId: string, standardId: string) {
+  return db.assessment.findMany({
+    where: { periodId, standardId },
+    orderBy: { orgUnit: { code: "asc" } },
+    include: {
+      orgUnit: { select: { id: true, code: true, name: true } },
+      questions: {
+        orderBy: [{ categoryOrder: "asc" }, { sortOrder: "asc" }],
+        include: {
+          options: { select: { score: true } },
+          answer: {
+            select: {
+              isNa: true,
+              naApproved: true,
+              selfFindingStatusCode: true,
+              selfOption: { select: { score: true } },
+              validatedOption: { select: { score: true } },
+              finding: {
+                select: {
+                  pointSnapshot: true,
+                  statusConfig: { select: { code: true } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+function buildAdminAssessmentMetrics(
+  assessments: Awaited<ReturnType<typeof fetchAdminPeriodAssessments>>
+) {
+  const categoryMap = new Map<
+    string,
+    { code: string; name: string; order: number }
+  >();
+  const cells: HeatmapCell[] = [];
+  const departments: AdminDashboardData["departments"] = [];
+  const findingInputs: FindingPointInput[] = [];
+  const findingByDepartment: DepartmentFindingStatusCounts[] = [];
+  const sourceCollector = new Set<ScoreSource>();
+
+  for (const asm of assessments) {
+    const deptFindingCounts = createEmptyFindingStatusCounts();
+
+    const scoreInputs = asm.questions.map((q) => {
+      if (!categoryMap.has(q.categoryCode)) {
+        categoryMap.set(q.categoryCode, {
+          code: q.categoryCode,
+          name: q.categoryName,
+          order: q.categoryOrder,
+        });
+      }
+      const maxOpt = q.options.reduce((acc, o) => Math.max(acc, o.score), 0);
+      const ans = q.answer;
+      if (ans?.finding) {
+        findingInputs.push({
+          statusCode: ans.finding.statusConfig.code,
+          point: ans.finding.pointSnapshot,
+        });
+      }
+
+      const effectiveStatus = resolveEffectiveQuestionFindingStatus({
+        officialStatusCode: ans?.finding?.statusConfig.code ?? null,
+        selfStatusCode: ans?.selfFindingStatusCode ?? null,
+        isNa: ans?.isNa ?? false,
+        naApproved: ans?.naApproved ?? null,
+      });
+      if (effectiveStatus !== null) {
+        deptFindingCounts[effectiveStatus] += 1;
+      }
+
+      return {
+        categoryCode: q.categoryCode,
+        categoryName: q.categoryName,
+        categoryOrder: q.categoryOrder,
+        weight: q.weight,
+        maxOptionScore: maxOpt,
+        selfScore: ans?.selfOption?.score ?? null,
+        validatedScore: ans?.validatedOption?.score ?? null,
+        isNa: ans?.isNa ?? false,
+        naApproved: ans?.naApproved ?? null,
+      };
+    });
+
+    const stdScore = calculateStandardScores(scoreInputs);
+    if (stdScore.scoreSource !== "NONE") {
+      sourceCollector.add(stdScore.scoreSource);
+    }
+
+    departments.push({
+      id: asm.orgUnit.id,
+      code: asm.orgUnit.code,
+      name: asm.orgUnit.name,
+      assessmentId: asm.id,
+      overallScore: stdScore.overallScore,
+      status: asm.status,
+    });
+
+    findingByDepartment.push({
+      departmentId: asm.orgUnit.id,
+      departmentCode: asm.orgUnit.code,
+      departmentName: asm.orgUnit.name,
+      counts: deptFindingCounts,
+    });
+
+    for (const cat of stdScore.categories) {
+      cells.push({
+        departmentId: asm.orgUnit.id,
+        departmentCode: asm.orgUnit.code,
+        departmentName: asm.orgUnit.name,
+        assessmentId: asm.id,
+        categoryCode: cat.categoryCode,
+        categoryName: cat.categoryName,
+        score: cat.score,
+        answeredCount: cat.answeredCount,
+        applicableCount: cat.totalQuestions - cat.excludedNaCount,
+        scoreSource: cat.scoreSource,
+      });
+    }
+  }
+
+  const categories = Array.from(categoryMap.values())
+    .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+    .map((c) => ({ code: c.code, name: c.name }));
+
+  // Lengkapi sel n/a untuk departemen yang tidak memiliki pertanyaan pada kategori tertentu
+  const cellLookup = new Set(
+    cells.map((c) => `${c.departmentId}::${c.categoryCode}`)
+  );
+  for (const dept of departments) {
+    for (const cat of categories) {
+      const key = `${dept.id}::${cat.code}`;
+      if (!cellLookup.has(key)) {
+        cells.push({
+          departmentId: dept.id,
+          departmentCode: dept.code,
+          departmentName: dept.name,
+          assessmentId: dept.assessmentId,
+          categoryCode: cat.code,
+          categoryName: cat.name,
+          score: null,
+          answeredCount: 0,
+          applicableCount: 0,
+          scoreSource: "NONE",
+        });
+      }
+    }
+  }
+
+  const lowestCells = cells
+    .filter((c) => c.score !== null)
+    .sort((a, b) => (a.score ?? 999) - (b.score ?? 999))
+    .slice(0, 5);
+
+  const overallCrossDepartmentScore = calculateCrossDepartmentScore(
+    departments.map((d) => d.overallScore)
+  );
+
+  const categoryRadar = calculateCrossDepartmentCategoryAverages(categories, cells);
+
+  let scoreSource: ScoreSource = "NONE";
+  if (
+    sourceCollector.has("MIXED") ||
+    (sourceCollector.has("VALIDATED") && sourceCollector.has("SELF"))
+  ) {
+    scoreSource = "MIXED";
+  } else if (sourceCollector.has("VALIDATED")) {
+    scoreSource = "VALIDATED";
+  } else if (sourceCollector.has("SELF")) {
+    scoreSource = "SELF";
+  }
+
+  return {
+    categories,
+    departments,
+    cells,
+    lowestCells,
+    categoryRadar,
+    findingByDepartment,
+    overallCrossDepartmentScore,
+    scoreSource,
+    findingSummary: calculateFindingPointsSummary(findingInputs),
+  };
+}
+
+export async function getAdminLiveChartsData(
+  user: SessionUser,
+  filter: { periodId?: string; standardId?: string }
+): Promise<AdminLiveChartsPayload> {
+  if (!user.isAdmin) {
+    throw new Error("Akses ditolak.");
+  }
+
+  const [periods, standards] = await Promise.all([
+    db.period.findMany({
+      where: { status: { in: ["OPEN", "CLOSED"] } },
+      orderBy: [{ year: "desc" }, { startDate: "desc" }],
+      select: {
+        id: true,
+        name: true,
+        year: true,
+        standards: { select: { standardId: true } },
+      },
+    }),
+    db.isoStandard.findMany({
+      where: { isActive: true },
+      orderBy: { code: "asc" },
+      select: { id: true, code: true, name: true },
+    }),
+  ]);
+
+  const selectedPeriod =
+    periods.find((p) => p.id === filter.periodId) ?? periods[0] ?? null;
+  const periodStandardIds = new Set(
+    selectedPeriod?.standards.map((s) => s.standardId) ?? []
+  );
+  const selectedStandard =
+    standards.find((s) => s.id === filter.standardId) ??
+    standards.find((s) => periodStandardIds.has(s.id)) ??
+    standards[0] ??
+    null;
+
+  if (!selectedPeriod || !selectedStandard) {
+    return {
+      periodId: selectedPeriod?.id ?? null,
+      periodName: selectedPeriod?.name ?? null,
+      periodYear: selectedPeriod?.year ?? null,
+      standardId: selectedStandard?.id ?? null,
+      standardCode: selectedStandard?.code ?? null,
+      standardName: selectedStandard?.name ?? null,
+      overallCrossDepartmentScore: null,
+      categoryRadar: [],
+      findingByDepartment: [],
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  const assessments = await fetchAdminPeriodAssessments(
+    selectedPeriod.id,
+    selectedStandard.id
+  );
+  const metrics = buildAdminAssessmentMetrics(assessments);
+
+  return {
+    periodId: selectedPeriod.id,
+    periodName: selectedPeriod.name,
+    periodYear: selectedPeriod.year,
+    standardId: selectedStandard.id,
+    standardCode: selectedStandard.code,
+    standardName: selectedStandard.name,
+    overallCrossDepartmentScore: metrics.overallCrossDepartmentScore,
+    categoryRadar: metrics.categoryRadar,
+    findingByDepartment: metrics.findingByDepartment,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export async function getAdminDashboardData(
+  user: SessionUser,
+  filter: { periodId?: string; standardId?: string }
+): Promise<AdminDashboardData> {
+  if (!user.isAdmin) {
+    throw new Error("Akses ditolak.");
+  }
+
+  const [periods, standards] = await Promise.all([
+    db.period.findMany({
+      where: { status: { in: ["OPEN", "CLOSED"] } },
+      orderBy: [{ year: "desc" }, { startDate: "desc" }],
+      select: {
+        id: true,
+        name: true,
+        year: true,
+        status: true,
+        standards: { select: { standardId: true } },
+      },
+    }),
+    db.isoStandard.findMany({
+      where: { isActive: true },
+      orderBy: { code: "asc" },
+      select: { id: true, code: true, name: true },
+    }),
+  ]);
+
+  const selectedPeriod =
+    periods.find((p) => p.id === filter.periodId) ?? periods[0] ?? null;
+  const periodStandardIds = new Set(
+    selectedPeriod?.standards.map((s) => s.standardId) ?? []
+  );
+  const selectedStandard =
+    standards.find((s) => s.id === filter.standardId) ??
+    standards.find((s) => periodStandardIds.has(s.id)) ??
+    standards[0] ??
+    null;
+
+  const emptySummary = calculateFindingPointsSummary([]);
+
+  if (!selectedPeriod || !selectedStandard) {
+    return {
+      periods,
+      standards,
+      selectedPeriodId: selectedPeriod?.id ?? null,
+      selectedStandardId: selectedStandard?.id ?? null,
+      selectedPeriodName: selectedPeriod?.name ?? null,
+      selectedPeriodYear: selectedPeriod?.year ?? null,
+      selectedStandardCode: selectedStandard?.code ?? null,
+      selectedStandardName: selectedStandard?.name ?? null,
+      scoreSource: "NONE",
+      overallCrossDepartmentScore: null,
+      categories: [],
+      departments: [],
+      cells: [],
+      lowestCells: [],
+      categoryRadar: [],
+      findingByDepartment: [],
+      periodTrend: [],
+      findingSummary: emptySummary,
+      overdueFindings: [],
+    };
+  }
+
+  const assessments = await fetchAdminPeriodAssessments(
+    selectedPeriod.id,
+    selectedStandard.id
+  );
+  const {
+    categories,
+    departments,
+    cells,
+    lowestCells,
+    categoryRadar,
+    findingByDepartment,
+    overallCrossDepartmentScore,
+    scoreSource,
+    findingSummary,
+  } = buildAdminAssessmentMetrics(assessments);
+
+  // Tren lintas periode untuk standar terpilih (maks 6 periode terakhir)
+  const trendPeriods = periods.slice(0, 6).reverse();
+  const trendAssessments = await db.assessment.findMany({
+    where: {
+      periodId: { in: trendPeriods.map((p) => p.id) },
+      standardId: selectedStandard.id,
+    },
+    include: {
+      questions: {
+        include: {
+          options: { select: { score: true } },
+          answer: {
+            include: {
+              selfOption: { select: { score: true } },
+              validatedOption: { select: { score: true } },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  const periodTrend = trendPeriods.map((p) => {
+    const pAsms = trendAssessments.filter((a) => a.periodId === p.id);
+    const deptScores = pAsms.map((asm) => {
+      const inputs = asm.questions.map((q) => ({
+        categoryCode: q.categoryCode,
+        categoryName: q.categoryName,
+        categoryOrder: q.categoryOrder,
+        weight: q.weight,
+        maxOptionScore: q.options.reduce((acc, o) => Math.max(acc, o.score), 0),
+        selfScore: q.answer?.selfOption?.score ?? null,
+        validatedScore: q.answer?.validatedOption?.score ?? null,
+        isNa: q.answer?.isNa ?? false,
+        naApproved: q.answer?.naApproved ?? null,
+      }));
+      return calculateStandardScores(inputs).overallScore;
+    });
+    return {
+      periodId: p.id,
+      periodName: p.name,
+      overallScore: calculateCrossDepartmentScore(deptScores),
+    };
+  });
+
+  // Temuan lewat tenggat (semua periode aktif/terbuka)
+  const todayUtc = new Date();
+  todayUtc.setUTCHours(0, 0, 0, 0);
+
+  const overdueRows = await db.finding.findMany({
+    where: {
+      followUpStatus: { not: "CLOSED" },
+      dueDate: { lt: todayUtc },
+    },
+    orderBy: { dueDate: "asc" },
+    take: 25,
+    include: {
+      statusConfig: true,
+      answer: {
+        include: {
+          assessmentQuestion: {
+            include: {
+              assessment: {
+                include: {
+                  orgUnit: { select: { code: true } },
+                  standard: { select: { code: true } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  const overdueFindings = overdueRows.map((row) => ({
+    id: row.id,
+    assessmentId: row.answer.assessmentQuestion.assessment.id,
+    departmentCode: row.answer.assessmentQuestion.assessment.orgUnit.code,
+    standardCode: row.answer.assessmentQuestion.assessment.standard.code,
+    clauseCode: row.answer.assessmentQuestion.clauseCode,
+    statusCode: row.statusConfig.code,
+    statusLabel: row.statusConfig.label,
+    point: row.pointSnapshot,
+    dueDate: row.dueDate ? row.dueDate.toISOString() : "",
+    picName: row.picName,
+    followUpStatus: row.followUpStatus,
+  }));
+
+  return {
+    periods,
+    standards,
+    selectedPeriodId: selectedPeriod.id,
+    selectedStandardId: selectedStandard.id,
+    selectedPeriodName: selectedPeriod.name,
+    selectedPeriodYear: selectedPeriod.year,
+    selectedStandardCode: selectedStandard.code,
+    selectedStandardName: selectedStandard.name,
+    scoreSource,
+    overallCrossDepartmentScore,
+    categories,
+    departments,
+    cells,
+    lowestCells,
+    categoryRadar,
+    findingByDepartment,
+    periodTrend,
+    findingSummary,
+    overdueFindings,
+  };
+}
+
+export interface AuditeeAssessmentResultSummary {
+  overallScore: number | null;
+  scoreSource: ScoreSource;
+  categories: Array<{
+    categoryCode: string;
+    categoryName: string;
+    score: number | null;
+  }>;
+  findingCounts: Record<FindingStatusKey, number>;
+}
+
+export async function getAuditeeDashboardData(user: SessionUser) {
+  if (user.orgUnitIds.length === 0) {
+    return { assessments: [], openFindings: [] };
+  }
+
+  const assessments = await db.assessment.findMany({
+    where: {
+      orgUnitId: { in: user.orgUnitIds },
+      period: { status: { in: ["OPEN", "CLOSED"] } },
+    },
+    orderBy: [{ period: { year: "desc" } }, { standard: { code: "asc" } }],
+    include: {
+      period: { select: { id: true, name: true, year: true, status: true } },
+      standard: { select: { id: true, code: true, name: true, version: true } },
+      orgUnit: {
+        select: {
+          type: true,
+          code: true,
+          name: true,
+          parent: {
+            select: {
+              type: true,
+              name: true,
+              parent: { select: { type: true, name: true } },
+            },
+          },
+        },
+      },
+      auditors: {
+        orderBy: { slot: "asc" },
+        include: { user: { select: { id: true, name: true } } },
+      },
+      questions: {
+        orderBy: [{ categoryOrder: "asc" }, { sortOrder: "asc" }],
+        include: {
+          options: { select: { score: true } },
+          answer: {
+            include: {
+              selfOption: { select: { score: true } },
+              validatedOption: { select: { score: true } },
+              evidences: { select: { id: true, isRejected: true } },
+              finding: {
+                select: { statusConfig: { select: { code: true } } },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  const openFindingsRows = await db.finding.findMany({
+    where: {
+      followUpStatus: { not: "CLOSED" },
+      answer: {
+        assessmentQuestion: {
+          assessment: { orgUnitId: { in: user.orgUnitIds } },
+        },
+      },
+    },
+    orderBy: { dueDate: "asc" },
+    take: 20,
+    include: {
+      statusConfig: true,
+      answer: {
+        include: {
+          assessmentQuestion: {
+            include: {
+              assessment: {
+                include: {
+                  orgUnit: { select: { code: true } },
+                  standard: { select: { code: true } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  const formattedAssessments = assessments.map((asm) => {
+    const categoryMap = new Map<
+      string,
+      {
+        categoryCode: string;
+        categoryName: string;
+        total: number;
+        answered: number;
+        withEvidence: number;
+      }
+    >();
+
+    let firstIncompleteQuestionId: string | null = null;
+    const sortedQuestions = sortAssessmentQuestions(asm.questions);
+
+    for (const q of sortedQuestions) {
+      const entry = categoryMap.get(q.categoryCode) ?? {
+        categoryCode: q.categoryCode,
+        categoryName: q.categoryName,
+        total: 0,
+        answered: 0,
+        withEvidence: 0,
+      };
+      entry.total += 1;
+
+      const activeEvidenceCount =
+        q.answer?.evidences.filter((e) => !e.isRejected).length ?? 0;
+      const comp = evaluateAuditeeQuestionCompletion({
+        isNa: q.answer?.isNa ?? false,
+        naReason: q.answer?.naReason ?? null,
+        allowNa: q.allowNa,
+        selfOptionId: q.answer?.selfOptionId ?? null,
+        selfFindingStatusCode: q.answer?.selfFindingStatusCode ?? null,
+        activeEvidenceCount,
+      });
+
+      if (comp.hasChoiceOrNa) entry.answered += 1;
+      if (comp.complete) {
+        entry.withEvidence += 1;
+      } else if (!firstIncompleteQuestionId) {
+        firstIncompleteQuestionId = q.id;
+      }
+
+      categoryMap.set(q.categoryCode, entry);
+    }
+
+    const access = evaluateAssessmentAccess(user, {
+      id: asm.id,
+      orgUnitId: asm.orgUnitId,
+      status: asm.status,
+      periodStatus: asm.period.status,
+      auditorUserIds: asm.auditors.map((a) => a.userId),
+    });
+
+    let resultSummary: AuditeeAssessmentResultSummary | null = null;
+    if (access.canSeeResultSummary) {
+      const findingCounts = createEmptyFindingStatusCounts();
+      const scoreInputs = sortedQuestions.map((q) => {
+        const ans = q.answer;
+        const effectiveStatus = resolveEffectiveQuestionFindingStatus({
+          officialStatusCode: ans?.finding?.statusConfig.code ?? null,
+          selfStatusCode: ans?.selfFindingStatusCode ?? null,
+          isNa: ans?.isNa ?? false,
+          naApproved: ans?.naApproved ?? null,
+        });
+        if (effectiveStatus !== null) {
+          findingCounts[effectiveStatus] += 1;
+        }
+        return {
+          categoryCode: q.categoryCode,
+          categoryName: q.categoryName,
+          categoryOrder: q.categoryOrder,
+          weight: q.weight,
+          maxOptionScore: q.options.reduce((acc, o) => Math.max(acc, o.score), 0),
+          selfScore: ans?.selfOption?.score ?? null,
+          validatedScore: ans?.validatedOption?.score ?? null,
+          isNa: ans?.isNa ?? false,
+          naApproved: ans?.naApproved ?? null,
+        };
+      });
+
+      const stdScore = calculateStandardScores(scoreInputs);
+      resultSummary = {
+        overallScore: stdScore.overallScore,
+        scoreSource: stdScore.scoreSource,
+        categories: stdScore.categories.map((cat) => ({
+          categoryCode: cat.categoryCode,
+          categoryName: cat.categoryName,
+          score: cat.score,
+        })),
+        findingCounts,
+      };
+    }
+
+    const { directorateName, divisionName } = resolveOrgUnitPathNames(asm.orgUnit);
+
+    return {
+      id: asm.id,
+      status: asm.status,
+      periodName: asm.period.name,
+      periodStatus: asm.period.status,
+      standardCode: asm.standard.code,
+      standardVersion: asm.standard.version,
+      orgUnitType: asm.orgUnit.type,
+      departmentCode: asm.orgUnit.code,
+      departmentName: asm.orgUnit.name,
+      directorateName,
+      divisionName,
+      auditorNames: asm.auditors.map((a) => a.user.name).join(", ") || "Belum ditetapkan",
+      auditDate: asm.auditDate ? asm.auditDate.toISOString() : null,
+      location: asm.location,
+      room: asm.room,
+      firstIncompleteQuestionId,
+      categories: Array.from(categoryMap.values()),
+      resultSummary,
+    };
+  });
+
+  const openFindings = openFindingsRows.map((row) => ({
+    id: row.id,
+    assessmentId: row.answer.assessmentQuestion.assessment.id,
+    departmentCode: row.answer.assessmentQuestion.assessment.orgUnit.code,
+    standardCode: row.answer.assessmentQuestion.assessment.standard.code,
+    clauseCode: row.answer.assessmentQuestion.clauseCode,
+    statusCode: row.statusConfig.code,
+    statusLabel: row.statusConfig.label,
+    point: row.pointSnapshot,
+    dueDate: row.dueDate ? row.dueDate.toISOString() : null,
+    followUpStatus: row.followUpStatus,
+  }));
+
+  return { assessments: formattedAssessments, openFindings };
+}
