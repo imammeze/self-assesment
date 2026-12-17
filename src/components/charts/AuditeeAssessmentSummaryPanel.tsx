@@ -12,6 +12,7 @@ export interface AuditeeAssessmentSummaryPanelProps {
   standardCode: string;
   standardVersion: string;
   unitLabel: string;
+  periodLabel?: string;
   summary: AuditeeAssessmentResultSummary;
 }
 
@@ -45,10 +46,10 @@ function getComplianceScoreCellClass(score: number | null): string {
   if (score === null) {
     return "bg-paper text-ink-soft";
   }
-  if (score >= 80) {
+  if (score >= 75) {
     return "bg-heat-75 text-white";
   }
-  if (score >= 70) {
+  if (score >= 65) {
     return "bg-heat-25 text-ink";
   }
   if (score >= 60) {
@@ -61,6 +62,7 @@ export function AuditeeAssessmentSummaryPanel({
   standardCode,
   standardVersion,
   unitLabel,
+  periodLabel,
   summary,
 }: AuditeeAssessmentSummaryPanelProps) {
   const radarItems: CategoryComplianceAverage[] = summary.categories.map(
@@ -78,6 +80,7 @@ export function AuditeeAssessmentSummaryPanel({
         <div>
           <h3 className="font-serif text-[18px] font-semibold text-ink">
             Hasil & Grafik Kepatuhan {unitLabel}
+            {periodLabel ? ` (${periodLabel})` : ""}
           </h3>
           <p className="text-[12px] text-ink-soft">
             Ringkasan kategori kepatuhan dan distribusi status temuan unit Anda.
@@ -93,17 +96,7 @@ export function AuditeeAssessmentSummaryPanel({
         </span>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(280px,1.05fr)_minmax(240px,0.85fr)_minmax(300px,1.15fr)] items-start">
-        <ComplianceRadarChart
-          title="% Compliance"
-          items={radarItems}
-          scaleMode="full"
-          showPointLabels={false}
-          lineColor="#dc2626"
-          splitLineColor="#94a3b8"
-          heightClassName="h-[290px]"
-        />
-
+      <div className="grid gap-4 lg:grid-cols-[minmax(220px,0.8fr)_minmax(300px,1.15fr)_minmax(290px,1.05fr)] items-start">
         <div className="overflow-x-auto rounded-control border border-line bg-surface">
           <table className="w-full border-collapse text-[13px] tabular-nums">
             <thead>
@@ -175,6 +168,16 @@ export function AuditeeAssessmentSummaryPanel({
             </tfoot>
           </table>
         </div>
+
+        <ComplianceRadarChart
+          title="% Compliance"
+          items={radarItems}
+          scaleMode="full"
+          showPointLabels={false}
+          lineColor="#dc2626"
+          splitLineColor="#94a3b8"
+          heightClassName="h-[290px]"
+        />
       </div>
     </div>
   );

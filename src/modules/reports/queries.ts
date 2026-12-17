@@ -1,10 +1,15 @@
 import { db } from "@/lib/db";
-import { evaluateAssessmentAccess, type SessionUser } from "@/lib/rbac";
+import {
+  canAccessMonitoringDashboard,
+  evaluateAssessmentAccess,
+  type SessionUser,
+} from "@/lib/rbac";
 import {
   evaluateAuditeeQuestionCompletion,
   sortAssessmentQuestions,
 } from "@/modules/assessments";
 import { resolveOrgUnitPathNames } from "@/modules/organization";
+import { syncExpiredOpenPeriods } from "@/modules/periods";
 import {
   calculateCrossDepartmentCategoryAverages,
   calculateCrossDepartmentScore,
@@ -88,6 +93,7 @@ export interface AdminDashboardData {
   overdueFindings: Array<{
     id: string;
     assessmentId: string;
+    orgUnitId: string;
     departmentCode: string;
     standardCode: string;
     clauseCode: string;
@@ -292,9 +298,11 @@ export async function getAdminLiveChartsData(
   user: SessionUser,
   filter: { periodId?: string; standardId?: string }
 ): Promise<AdminLiveChartsPayload> {
-  if (!user.isAdmin) {
+  if (!canAccessMonitoringDashboard(user)) {
     throw new Error("Akses ditolak.");
   }
+
+  await syncExpiredOpenPeriods();
 
   const [periods, standards] = await Promise.all([
     db.period.findMany({
@@ -364,9 +372,11 @@ export async function getAdminDashboardData(
   user: SessionUser,
   filter: { periodId?: string; standardId?: string }
 ): Promise<AdminDashboardData> {
-  if (!user.isAdmin) {
+  if (!canAccessMonitoringDashboard(user)) {
     throw new Error("Akses ditolak.");
   }
+
+  await syncExpiredOpenPeriods();
 
   const [periods, standards] = await Promise.all([
     db.period.findMany({
@@ -504,7 +514,7 @@ export async function getAdminDashboardData(
             include: {
               assessment: {
                 include: {
-                  orgUnit: { select: { code: true } },
+                  orgUnit: { select: { id: true, code: true } },
                   standard: { select: { code: true } },
                 },
               },
@@ -518,6 +528,7 @@ export async function getAdminDashboardData(
   const overdueFindings = overdueRows.map((row) => ({
     id: row.id,
     assessmentId: row.answer.assessmentQuestion.assessment.id,
+    orgUnitId: row.answer.assessmentQuestion.assessment.orgUnit.id,
     departmentCode: row.answer.assessmentQuestion.assessment.orgUnit.code,
     standardCode: row.answer.assessmentQuestion.assessment.standard.code,
     clauseCode: row.answer.assessmentQuestion.clauseCode,
@@ -563,10 +574,205 @@ export interface AuditeeAssessmentResultSummary {
   findingCounts: Record<FindingStatusKey, number>;
 }
 
+const AUDITEE_ASSESSMENT_INCLUDE = {
+  period: { select: { id: true, name: true, year: true, status: true } },
+  standard: { select: { id: true, code: true, name: true, version: true } },
+  orgUnit: {
+    select: {
+      type: true,
+      code: true,
+      name: true,
+      parent: {
+        select: {
+          type: true,
+          name: true,
+          parent: { select: { type: true, name: true } },
+        },
+      },
+    },
+  },
+  auditors: {
+    orderBy: { slot: "asc" as const },
+    include: { user: { select: { id: true, name: true } } },
+  },
+  questions: {
+    orderBy: [{ categoryOrder: "asc" as const }, { sortOrder: "asc" as const }],
+    include: {
+      options: { select: { score: true } },
+      answer: {
+        include: {
+          selfOption: { select: { score: true } },
+          validatedOption: { select: { score: true } },
+          evidences: { select: { id: true, isRejected: true } },
+          finding: {
+            select: { statusConfig: { select: { code: true } } },
+          },
+        },
+      },
+    },
+  },
+};
+
+type AuditeeAssessmentRow = Awaited<
+  ReturnType<
+    typeof db.assessment.findMany<{ include: typeof AUDITEE_ASSESSMENT_INCLUDE }>
+  >
+>[number];
+
+function formatAuditeeSession(user: SessionUser, asm: AuditeeAssessmentRow) {
+  const categoryMap = new Map<
+    string,
+    {
+      categoryCode: string;
+      categoryName: string;
+      total: number;
+      answered: number;
+      withEvidence: number;
+    }
+  >();
+
+  let firstIncompleteQuestionId: string | null = null;
+  const sortedQuestions = sortAssessmentQuestions(asm.questions);
+
+  for (const q of sortedQuestions) {
+    const entry = categoryMap.get(q.categoryCode) ?? {
+      categoryCode: q.categoryCode,
+      categoryName: q.categoryName,
+      total: 0,
+      answered: 0,
+      withEvidence: 0,
+    };
+    entry.total += 1;
+
+    const activeEvidenceCount =
+      q.answer?.evidences.filter((e) => !e.isRejected).length ?? 0;
+    const comp = evaluateAuditeeQuestionCompletion({
+      isNa: q.answer?.isNa ?? false,
+      naReason: q.answer?.naReason ?? null,
+      allowNa: q.allowNa,
+      selfOptionId: q.answer?.selfOptionId ?? null,
+      selfFindingStatusCode: q.answer?.selfFindingStatusCode ?? null,
+      activeEvidenceCount,
+    });
+
+    if (comp.hasChoiceOrNa) entry.answered += 1;
+    if (comp.complete) {
+      entry.withEvidence += 1;
+    } else if (!firstIncompleteQuestionId) {
+      firstIncompleteQuestionId = q.id;
+    }
+
+    categoryMap.set(q.categoryCode, entry);
+  }
+
+  const access = evaluateAssessmentAccess(user, {
+    id: asm.id,
+    orgUnitId: asm.orgUnitId,
+    status: asm.status,
+    periodStatus: asm.period.status,
+    auditorUserIds: asm.auditors.map((a) => a.userId),
+  });
+
+  let resultSummary: AuditeeAssessmentResultSummary | null = null;
+  if (access.canSeeResultSummary) {
+    const findingCounts = createEmptyFindingStatusCounts();
+    const scoreInputs = sortedQuestions.map((q) => {
+      const ans = q.answer;
+      const effectiveStatus = resolveEffectiveQuestionFindingStatus({
+        officialStatusCode: ans?.finding?.statusConfig.code ?? null,
+        selfStatusCode: ans?.selfFindingStatusCode ?? null,
+        isNa: ans?.isNa ?? false,
+        naApproved: ans?.naApproved ?? null,
+      });
+      if (effectiveStatus !== null) {
+        findingCounts[effectiveStatus] += 1;
+      }
+      return {
+        categoryCode: q.categoryCode,
+        categoryName: q.categoryName,
+        categoryOrder: q.categoryOrder,
+        weight: q.weight,
+        maxOptionScore: q.options.reduce((acc, o) => Math.max(acc, o.score), 0),
+        selfScore: ans?.selfOption?.score ?? null,
+        validatedScore: ans?.validatedOption?.score ?? null,
+        isNa: ans?.isNa ?? false,
+        naApproved: ans?.naApproved ?? null,
+      };
+    });
+
+    const stdScore = calculateStandardScores(scoreInputs);
+    resultSummary = {
+      overallScore: stdScore.overallScore,
+      scoreSource: stdScore.scoreSource,
+      categories: stdScore.categories.map((cat) => ({
+        categoryCode: cat.categoryCode,
+        categoryName: cat.categoryName,
+        score: cat.score,
+      })),
+      findingCounts,
+    };
+  }
+
+  const { directorateName, divisionName } = resolveOrgUnitPathNames(asm.orgUnit);
+
+  return {
+    id: asm.id,
+    status: asm.status,
+    periodName: asm.period.name,
+    periodYear: asm.period.year,
+    periodStatus: asm.period.status,
+    standardCode: asm.standard.code,
+    standardVersion: asm.standard.version,
+    orgUnitType: asm.orgUnit.type,
+    departmentCode: asm.orgUnit.code,
+    departmentName: asm.orgUnit.name,
+    directorateName,
+    divisionName,
+    auditorNames:
+      asm.auditors.map((a) => a.user.name).join(", ") || "Belum ditetapkan",
+    auditDate: asm.auditDate ? asm.auditDate.toISOString() : null,
+    location: asm.location,
+    room: asm.room,
+    firstIncompleteQuestionId,
+    categories: Array.from(categoryMap.values()),
+    resultSummary,
+  };
+}
+
+export type AuditeeSessionItem = ReturnType<typeof formatAuditeeSession>;
+
+export async function getAuditeeSessionDetailForUser(
+  user: SessionUser,
+  sessionId: string
+): Promise<AuditeeSessionItem | null> {
+  if (user.orgUnitIds.length === 0) {
+    return null;
+  }
+
+  await syncExpiredOpenPeriods();
+
+  const row = await db.assessment.findFirst({
+    where: {
+      id: sessionId,
+      orgUnitId: { in: user.orgUnitIds },
+      period: { status: { in: ["OPEN", "CLOSED"] } },
+    },
+    include: AUDITEE_ASSESSMENT_INCLUDE,
+  });
+
+  if (!row) {
+    return null;
+  }
+
+  return formatAuditeeSession(user, row);
+}
+
 export async function getAuditeeDashboardData(user: SessionUser) {
   if (user.orgUnitIds.length === 0) {
-    return { assessments: [], openFindings: [] };
+    return { assessments: [] as AuditeeSessionItem[], openFindings: [] };
   }
+
+  await syncExpiredOpenPeriods();
 
   const assessments = await db.assessment.findMany({
     where: {
@@ -574,44 +780,7 @@ export async function getAuditeeDashboardData(user: SessionUser) {
       period: { status: { in: ["OPEN", "CLOSED"] } },
     },
     orderBy: [{ period: { year: "desc" } }, { standard: { code: "asc" } }],
-    include: {
-      period: { select: { id: true, name: true, year: true, status: true } },
-      standard: { select: { id: true, code: true, name: true, version: true } },
-      orgUnit: {
-        select: {
-          type: true,
-          code: true,
-          name: true,
-          parent: {
-            select: {
-              type: true,
-              name: true,
-              parent: { select: { type: true, name: true } },
-            },
-          },
-        },
-      },
-      auditors: {
-        orderBy: { slot: "asc" },
-        include: { user: { select: { id: true, name: true } } },
-      },
-      questions: {
-        orderBy: [{ categoryOrder: "asc" }, { sortOrder: "asc" }],
-        include: {
-          options: { select: { score: true } },
-          answer: {
-            include: {
-              selfOption: { select: { score: true } },
-              validatedOption: { select: { score: true } },
-              evidences: { select: { id: true, isRejected: true } },
-              finding: {
-                select: { statusConfig: { select: { code: true } } },
-              },
-            },
-          },
-        },
-      },
-    },
+    include: AUDITEE_ASSESSMENT_INCLUDE,
   });
 
   const openFindingsRows = await db.finding.findMany({
@@ -644,123 +813,9 @@ export async function getAuditeeDashboardData(user: SessionUser) {
     },
   });
 
-  const formattedAssessments = assessments.map((asm) => {
-    const categoryMap = new Map<
-      string,
-      {
-        categoryCode: string;
-        categoryName: string;
-        total: number;
-        answered: number;
-        withEvidence: number;
-      }
-    >();
-
-    let firstIncompleteQuestionId: string | null = null;
-    const sortedQuestions = sortAssessmentQuestions(asm.questions);
-
-    for (const q of sortedQuestions) {
-      const entry = categoryMap.get(q.categoryCode) ?? {
-        categoryCode: q.categoryCode,
-        categoryName: q.categoryName,
-        total: 0,
-        answered: 0,
-        withEvidence: 0,
-      };
-      entry.total += 1;
-
-      const activeEvidenceCount =
-        q.answer?.evidences.filter((e) => !e.isRejected).length ?? 0;
-      const comp = evaluateAuditeeQuestionCompletion({
-        isNa: q.answer?.isNa ?? false,
-        naReason: q.answer?.naReason ?? null,
-        allowNa: q.allowNa,
-        selfOptionId: q.answer?.selfOptionId ?? null,
-        selfFindingStatusCode: q.answer?.selfFindingStatusCode ?? null,
-        activeEvidenceCount,
-      });
-
-      if (comp.hasChoiceOrNa) entry.answered += 1;
-      if (comp.complete) {
-        entry.withEvidence += 1;
-      } else if (!firstIncompleteQuestionId) {
-        firstIncompleteQuestionId = q.id;
-      }
-
-      categoryMap.set(q.categoryCode, entry);
-    }
-
-    const access = evaluateAssessmentAccess(user, {
-      id: asm.id,
-      orgUnitId: asm.orgUnitId,
-      status: asm.status,
-      periodStatus: asm.period.status,
-      auditorUserIds: asm.auditors.map((a) => a.userId),
-    });
-
-    let resultSummary: AuditeeAssessmentResultSummary | null = null;
-    if (access.canSeeResultSummary) {
-      const findingCounts = createEmptyFindingStatusCounts();
-      const scoreInputs = sortedQuestions.map((q) => {
-        const ans = q.answer;
-        const effectiveStatus = resolveEffectiveQuestionFindingStatus({
-          officialStatusCode: ans?.finding?.statusConfig.code ?? null,
-          selfStatusCode: ans?.selfFindingStatusCode ?? null,
-          isNa: ans?.isNa ?? false,
-          naApproved: ans?.naApproved ?? null,
-        });
-        if (effectiveStatus !== null) {
-          findingCounts[effectiveStatus] += 1;
-        }
-        return {
-          categoryCode: q.categoryCode,
-          categoryName: q.categoryName,
-          categoryOrder: q.categoryOrder,
-          weight: q.weight,
-          maxOptionScore: q.options.reduce((acc, o) => Math.max(acc, o.score), 0),
-          selfScore: ans?.selfOption?.score ?? null,
-          validatedScore: ans?.validatedOption?.score ?? null,
-          isNa: ans?.isNa ?? false,
-          naApproved: ans?.naApproved ?? null,
-        };
-      });
-
-      const stdScore = calculateStandardScores(scoreInputs);
-      resultSummary = {
-        overallScore: stdScore.overallScore,
-        scoreSource: stdScore.scoreSource,
-        categories: stdScore.categories.map((cat) => ({
-          categoryCode: cat.categoryCode,
-          categoryName: cat.categoryName,
-          score: cat.score,
-        })),
-        findingCounts,
-      };
-    }
-
-    const { directorateName, divisionName } = resolveOrgUnitPathNames(asm.orgUnit);
-
-    return {
-      id: asm.id,
-      status: asm.status,
-      periodName: asm.period.name,
-      periodStatus: asm.period.status,
-      standardCode: asm.standard.code,
-      standardVersion: asm.standard.version,
-      orgUnitType: asm.orgUnit.type,
-      departmentCode: asm.orgUnit.code,
-      departmentName: asm.orgUnit.name,
-      directorateName,
-      divisionName,
-      auditorNames: asm.auditors.map((a) => a.user.name).join(", ") || "Belum ditetapkan",
-      auditDate: asm.auditDate ? asm.auditDate.toISOString() : null,
-      location: asm.location,
-      room: asm.room,
-      firstIncompleteQuestionId,
-      categories: Array.from(categoryMap.values()),
-      resultSummary,
-    };
-  });
+  const formattedAssessments = assessments.map((asm) =>
+    formatAuditeeSession(user, asm)
+  );
 
   const openFindings = openFindingsRows.map((row) => ({
     id: row.id,

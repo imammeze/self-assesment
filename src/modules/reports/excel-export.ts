@@ -67,7 +67,9 @@ export async function buildAssessmentExcelBuffer(
         .map((e) =>
           e.type === "FILE"
             ? e.originalName ?? "Berkas"
-            : `${e.description ?? "Tautan"} (${e.url ?? ""})`
+            : e.url
+              ? `${e.description ?? "Tautan"} (${e.url})`
+              : (e.description ?? "Tautan")
         )
         .join("; ") ?? "";
 

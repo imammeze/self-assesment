@@ -32,6 +32,7 @@ function makeDetail(canSeeOptionScores: boolean): AssessmentDetailView {
     auditors: [{ slot: "PRIMARY", id: "aud-1", name: "Auditor Utama" }],
     access: {
       canView: true,
+      canDownloadEvidence: canSeeOptionScores,
       canAnswer: false,
       canSubmit: false,
       canReview: false,

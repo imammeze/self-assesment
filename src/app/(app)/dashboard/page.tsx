@@ -3,12 +3,10 @@ import { requireAuth } from "@/lib/rbac";
 import {
   ASSESSMENT_STATUS_LABELS,
   FINDING_FOLLOW_UP_LABELS,
-  ORG_UNIT_TYPE_LABELS,
+  PERIOD_STATUS_LABELS,
   SCORE_SOURCE_LABELS,
 } from "@/lib/labels";
 import { formatDateWib, formatScore } from "@/lib/format";
-import { listAuditorReviewQueue } from "@/modules/assessments";
-import { listFindingsForUser } from "@/modules/findings";
 import {
   getAdminDashboardData,
   getAuditeeDashboardData,
@@ -18,7 +16,6 @@ import { AuditeeAssessmentSummaryPanel } from "@/components/charts/AuditeeAssess
 import { ComplianceHeatmap } from "@/components/charts/ComplianceHeatmap";
 import { FindingDistributionBars } from "@/components/charts/FindingDistributionBars";
 import { PeriodComparisonBars } from "@/components/charts/PeriodComparisonBars";
-import { DocumentHeaderBlock } from "@/components/ui/DocumentHeaderBlock";
 import { StateNotice } from "@/components/ui/StateNotice";
 import { FindingStatusMark, NeutralMark } from "@/components/ui/StatusMark";
 import { DownloadIcon } from "@/components/ui/icons";
@@ -27,45 +24,30 @@ interface PageProps {
   searchParams: Promise<{
     periodId?: string;
     standardId?: string;
+    sessionId?: string;
   }>;
-}
-
-function getAuditeeActionLabel(input: {
-  status: string;
-  totalQuestions: number;
-  totalAnswered: number;
-  totalWithEvidence: number;
-}): string {
-  const isEditable =
-    input.status === "DRAFT" || input.status === "NEEDS_REVISION";
-  if (!isEditable) {
-    return "Buka lembar kerja assessment";
-  }
-  if (input.status === "NEEDS_REVISION") {
-    return "Lanjutkan pengisian";
-  }
-  if (
-    input.totalQuestions > 0 &&
-    input.totalWithEvidence === input.totalQuestions
-  ) {
-    return "Buka lembar kerja assessment";
-  }
-  if (input.totalAnswered === 0) {
-    return "Mulai pengisian";
-  }
-  return "Lanjutkan pengisian";
 }
 
 export default async function DashboardPage({ searchParams }: PageProps) {
   const user = await requireAuth();
   const params = await searchParams;
 
-  // DESIGN.md 6: Susunan layar dashboard berbeda sesuai pekerjaan tiap peran.
-  if (user.activeRole === "ADMIN") {
+  // DESIGN.md 6: Dashboard pemantauan untuk Admin dan Auditor (read-only bagi Auditor).
+  if (user.activeRole === "ADMIN" || user.activeRole === "AUDITOR") {
+    const isAuditorView = user.activeRole === "AUDITOR";
     const data = await getAdminDashboardData(user, {
       periodId: params.periodId || undefined,
       standardId: params.standardId || undefined,
     });
+    const accessibleAssessmentIds = isAuditorView
+      ? data.departments
+          .filter(
+            (dept) =>
+              user.orgUnitIds.includes(dept.id) ||
+              !user.blockedAuditUnitIds.includes(dept.id)
+          )
+          .map((dept) => dept.assessmentId)
+      : undefined;
 
     return (
       <div className="space-y-6">
@@ -83,7 +65,7 @@ export default async function DashboardPage({ searchParams }: PageProps) {
           {data.selectedPeriodId && data.selectedStandardId ? (
             <a
               href={`/api/reports/matrix?periodId=${encodeURIComponent(data.selectedPeriodId)}&standardId=${encodeURIComponent(data.selectedStandardId)}`}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-control border border-line-strong bg-surface px-3.5 py-1.5 text-[14px] font-semibold text-ink hover:bg-paper"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-button border border-line bg-surface px-4 py-1.5 text-[14px] font-semibold text-ink hover:bg-paper hover:border-line-strong"
             >
               <DownloadIcon size={15} />
               Ekspor Matriks Excel
@@ -106,7 +88,7 @@ export default async function DashboardPage({ searchParams }: PageProps) {
               id="dash-period"
               name="periodId"
               defaultValue={data.selectedPeriodId ?? ""}
-              className="block w-full min-h-[38px] rounded-control border border-line-strong bg-surface px-2.5 text-[14px]"
+              className="block w-full min-h-[42px] rounded-input border border-line bg-surface px-3.5 py-2 text-[14px] text-ink shadow-[0_1px_2px_rgba(15,29,51,0.03)] focus:border-accent focus:ring-2 focus:ring-accent/15 focus:outline-none"
             >
               {data.periods.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -127,7 +109,7 @@ export default async function DashboardPage({ searchParams }: PageProps) {
               id="dash-std"
               name="standardId"
               defaultValue={data.selectedStandardId ?? ""}
-              className="block w-full min-h-[38px] rounded-control border border-line-strong bg-surface px-2.5 text-[14px]"
+              className="block w-full min-h-[42px] rounded-input border border-line bg-surface px-3.5 py-2 text-[14px] text-ink shadow-[0_1px_2px_rgba(15,29,51,0.03)] focus:border-accent focus:ring-2 focus:ring-accent/15 focus:outline-none"
             >
               {data.standards.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -139,7 +121,7 @@ export default async function DashboardPage({ searchParams }: PageProps) {
 
           <button
             type="submit"
-            className="inline-flex min-h-[38px] items-center rounded-control bg-accent px-4 text-[14px] font-semibold text-white hover:bg-accent-strong"
+            className="inline-flex min-h-[40px] items-center rounded-button bg-navy-deep px-5 text-[14px] font-semibold text-white hover:bg-accent cursor-pointer"
           >
             Tampilkan
           </button>
@@ -167,14 +149,27 @@ export default async function DashboardPage({ searchParams }: PageProps) {
         {data.departments.length === 0 ? (
           <StateNotice
             title="Belum ada assessment pada periode atau standar ini"
-            description="Buka periode baru di menu Periode & Penugasan setelah struktur organisasi dan bank pertanyaan siap."
+            description={
+              isAuditorView
+                ? "Periode self assessment pada standar ini belum dibuka atau belum memiliki unit auditee."
+                : "Buka periode baru di menu Periode & Penugasan setelah struktur organisasi dan bank pertanyaan siap."
+            }
             action={
-              <Link
-                href="/admin/periods"
-                className="text-[14px] font-semibold text-accent underline"
-              >
-                Kelola Periode & Penugasan
-              </Link>
+              isAuditorView ? (
+                <Link
+                  href="/review"
+                  className="text-[14px] font-semibold text-accent underline"
+                >
+                  Buka Pelaksanaan Audit
+                </Link>
+              ) : (
+                <Link
+                  href="/admin/periods"
+                  className="text-[14px] font-semibold text-accent underline"
+                >
+                  Kelola Periode & Penugasan
+                </Link>
+              )
             }
           />
         ) : (
@@ -188,6 +183,7 @@ export default async function DashboardPage({ searchParams }: PageProps) {
                 categories={data.categories}
                 cells={data.cells}
                 lowestCells={data.lowestCells}
+                accessibleAssessmentIds={accessibleAssessmentIds}
               />
             </section>
 
@@ -252,39 +248,51 @@ export default async function DashboardPage({ searchParams }: PageProps) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
-                  {data.overdueFindings.map((f) => (
-                    <tr key={f.id}>
-                      <td className="px-3 py-2 font-semibold tabular-nums">
-                        {f.departmentCode}
-                      </td>
-                      <td className="px-3 py-2 tabular-nums">
-                        <Link
-                          href={`/assessments/${f.assessmentId}`}
-                          className="text-accent hover:underline"
-                        >
-                          {f.standardCode} - Klausul {f.clauseCode}
-                        </Link>
-                      </td>
-                      <td className="px-3 py-2">
-                        <FindingStatusMark
-                          code={f.statusCode}
-                          label={f.statusLabel}
-                          point={f.point}
-                        />
-                      </td>
-                      <td className="px-3 py-2 font-semibold text-danger tabular-nums">
-                        {formatDateWib(f.dueDate)}
-                      </td>
-                      <td className="px-3 py-2 text-ink-soft">
-                        {f.picName ?? "-"}
-                      </td>
-                      <td className="px-3 py-2">
-                        <NeutralMark>
-                          {FINDING_FOLLOW_UP_LABELS[f.followUpStatus]}
-                        </NeutralMark>
-                      </td>
-                    </tr>
-                  ))}
+                  {data.overdueFindings.map((f) => {
+                    const canOpenFindingAssessment =
+                      !isAuditorView ||
+                      user.orgUnitIds.includes(f.orgUnitId) ||
+                      !user.blockedAuditUnitIds.includes(f.orgUnitId);
+                    return (
+                      <tr key={f.id}>
+                        <td className="px-3 py-2 font-semibold tabular-nums">
+                          {f.departmentCode}
+                        </td>
+                        <td className="px-3 py-2 tabular-nums">
+                          {canOpenFindingAssessment ? (
+                            <Link
+                              href={`/assessments/${f.assessmentId}`}
+                              className="text-accent hover:underline"
+                            >
+                              {f.standardCode} - Klausul {f.clauseCode}
+                            </Link>
+                          ) : (
+                            <span className="text-ink">
+                              {f.standardCode} - Klausul {f.clauseCode}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2">
+                          <FindingStatusMark
+                            code={f.statusCode}
+                            label={f.statusLabel}
+                            point={f.point}
+                          />
+                        </td>
+                        <td className="px-3 py-2 font-semibold text-danger tabular-nums">
+                          {formatDateWib(f.dueDate)}
+                        </td>
+                        <td className="px-3 py-2 text-ink-soft">
+                          {f.picName ?? "-"}
+                        </td>
+                        <td className="px-3 py-2">
+                          <NeutralMark>
+                            {FINDING_FOLLOW_UP_LABELS[f.followUpStatus]}
+                          </NeutralMark>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -294,292 +302,201 @@ export default async function DashboardPage({ searchParams }: PageProps) {
     );
   }
 
-  if (user.activeRole === "AUDITOR") {
-    const [queue, waitingFindings] = await Promise.all([
-      listAuditorReviewQueue(user),
-      listFindingsForUser(user, {
-        followUpStatus: "WAITING_VERIFICATION",
-        pageSize: 15,
-      }),
-    ]);
-
-    return (
-      <div className="space-y-6">
-        <div>
-          <h1 className="font-serif text-[26px] font-semibold text-ink">
-            Antrean Kerja Auditor
-          </h1>
-          <p className="mt-1 text-[14px] text-ink-soft">
-            Assessment penugasan diurutkan menurut jadwal audit, diikuti temuan
-            yang menunggu verifikasi penutupan.
-          </p>
-        </div>
-
-        <section className="space-y-3">
-          <h2 className="font-serif text-[20px] font-semibold text-ink">
-            Assessment Penugasan ({queue.length})
-          </h2>
-          {queue.length === 0 ? (
-            <StateNotice
-              title="Belum ada assessment yang ditugaskan"
-              description="Hubungi Admin bila Anda seharusnya menerima penugasan audit pada periode aktif."
-            />
-          ) : (
-            <div className="overflow-x-auto rounded-panel border border-line bg-surface">
-              <table className="w-full border-collapse text-left text-[14px]">
-                <thead>
-                  <tr className="border-b border-line bg-paper text-[13px] font-semibold text-ink-soft">
-                    <th className="px-3 py-2.5">Departemen</th>
-                    <th className="px-3 py-2.5">Standar</th>
-                    <th className="px-3 py-2.5">Jadwal</th>
-                    <th className="px-3 py-2.5">Status</th>
-                    <th className="px-3 py-2.5">Menunggu Tinjauan</th>
-                    <th className="px-3 py-2.5">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {queue.map((item) => (
-                    <tr key={item.id} className="hover:bg-paper/60">
-                      <td className="px-3 py-2.5">
-                        <span className="font-semibold tabular-nums">
-                          {item.departmentCode}
-                        </span>{" "}
-                        {item.departmentName}
-                      </td>
-                      <td className="px-3 py-2.5 font-semibold">
-                        {item.standardCode}
-                        <span className="block text-[12px] font-normal text-ink-soft">
-                          {item.periodName}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2.5 tabular-nums text-ink-soft">
-                        {item.auditDate
-                          ? formatDateWib(item.auditDate)
-                          : "Belum dijadwalkan"}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <NeutralMark
-                          emphasized={
-                            item.status === "SUBMITTED" ||
-                            item.status === "IN_REVIEW"
-                          }
-                        >
-                          {ASSESSMENT_STATUS_LABELS[item.status]}
-                        </NeutralMark>
-                      </td>
-                      <td className="px-3 py-2.5 tabular-nums">
-                        <strong>{item.pendingReviewCount}</strong> /{" "}
-                        {item.totalQuestions}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <Link
-                          href={`/assessments/${item.id}`}
-                          className="inline-flex min-h-[34px] items-center rounded-control bg-accent px-3 py-1 text-[13px] font-semibold text-white hover:bg-accent-strong"
-                        >
-                          Buka lembar
-                        </Link>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-
-        <section className="space-y-3">
-          <div className="flex items-baseline justify-between">
-            <h2 className="font-serif text-[20px] font-semibold text-ink">
-              Temuan Menunggu Verifikasi ({waitingFindings.items.length})
-            </h2>
-            <Link
-              href="/findings?followUpStatus=WAITING_VERIFICATION"
-              className="text-[13px] font-semibold text-accent underline"
-            >
-              Buka daftar temuan
-            </Link>
-          </div>
-          {waitingFindings.items.length === 0 ? (
-            <StateNotice
-              title="Tidak ada temuan menunggu verifikasi"
-              description="Temuan yang telah dilengkapi bukti perbaikan oleh Auditee akan muncul di sini untuk Anda verifikasi."
-            />
-          ) : (
-            <div className="overflow-x-auto rounded-panel border border-line bg-surface">
-              <table className="w-full border-collapse text-left text-[14px]">
-                <thead>
-                  <tr className="border-b border-line bg-paper text-[13px] font-semibold text-ink-soft">
-                    <th className="px-3 py-2">Departemen & Klausul</th>
-                    <th className="px-3 py-2">Status Temuan</th>
-                    <th className="px-3 py-2">PIC & Mitigasi</th>
-                    <th className="px-3 py-2">Tenggat</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {waitingFindings.items.map((f) => (
-                    <tr key={f.id}>
-                      <td className="px-3 py-2 font-semibold tabular-nums">
-                        {f.departmentCode} - {f.standardCode} ({f.clauseCode})
-                      </td>
-                      <td className="px-3 py-2">
-                        <FindingStatusMark
-                          code={f.statusCode}
-                          label={f.statusLabel}
-                          point={f.point}
-                        />
-                      </td>
-                      <td className="px-3 py-2 text-ink-soft">
-                        {f.picName ?? "-"}: {f.mitigationPlan ?? "-"}
-                      </td>
-                      <td className="px-3 py-2 tabular-nums">
-                        {formatDateWib(f.dueDate)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      </div>
-    );
-  }
-
-  // AUDITEE DASHBOARD (DESIGN.md 6: blok kepala dokumen, baris kategori, 1 CTA lanjutkan, temuan terbuka)
+  // AUDITEE DASHBOARD: ringkasan grafik & data hasil, daftar sesi self assessment, dan temuan terbuka.
   const auditeeData = await getAuditeeDashboardData(user);
+  const sessionsWithResults = auditeeData.assessments.filter(
+    (asm) => asm.resultSummary !== null
+  );
+  const selectedSummarySession =
+    sessionsWithResults.find((asm) => asm.id === params.sessionId) ??
+    sessionsWithResults[0] ??
+    null;
 
   return (
     <div className="w-full space-y-8">
       <div>
         <h1 className="font-serif text-[26px] font-semibold text-ink">
-          Lembar Kerja Self Assessment
+          Dashboard Self Assessment
         </h1>
         <p className="mt-1 text-[14px] text-ink-soft">
-          Pantau kelengkapan jawaban dan evidence per kategori, lalu kirim ke
-          auditor setelah seluruh butir lengkap.
+          Pantau hasil kepatuhan dan distribusi temuan unit Anda, serta kelola
+          sesi self assessment yang dibuka maupun riwayat sesi sebelumnya.
         </p>
       </div>
 
       {auditeeData.assessments.length === 0 ? (
         <StateNotice
-          title="Belum ada assessment aktif untuk departemen Anda"
-          description="Saat Admin membuka periode self assessment baru, daftar pertanyaan departemen Anda akan tampil di sini."
+          title="Belum ada sesi self assessment untuk unit Anda"
+          description="Saat Admin membuka periode self assessment baru, daftar sesi dan hasil unit Anda akan tampil di sini."
         />
       ) : (
-        <div className="space-y-8">
-          {auditeeData.assessments.map((asm) => {
-            const continueHref = asm.firstIncompleteQuestionId
-              ? `/assessments/${asm.id}#q-${asm.firstIncompleteQuestionId}`
-              : `/assessments/${asm.id}`;
-            const totalQuestions = asm.categories.reduce(
-              (sum, cat) => sum + cat.total,
-              0
-            );
-            const totalAnswered = asm.categories.reduce(
-              (sum, cat) => sum + cat.answered,
-              0
-            );
-            const totalWithEvidence = asm.categories.reduce(
-              (sum, cat) => sum + cat.withEvidence,
-              0
-            );
-            const actionLabel = getAuditeeActionLabel({
-              status: asm.status,
-              totalQuestions,
-              totalAnswered,
-              totalWithEvidence,
-            });
+        <>
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h2 className="font-serif text-[20px] font-semibold text-ink">
+                  Hasil & Grafik Kepatuhan
+                </h2>
+                <p className="text-[13px] text-ink-soft">
+                  Menampilkan Finding Score, persentase kepatuhan per kategori,
+                  serta grafik Radar untuk sesi yang sudah dikirim atau selesai.
+                </p>
+              </div>
 
-            return (
-              <section key={asm.id} className="space-y-4">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 className="font-serif text-[20px] font-semibold text-ink">
-                    {asm.standardCode} ({asm.standardVersion}) - {asm.departmentCode}
-                  </h2>
-                  <NeutralMark emphasized={asm.status === "NEEDS_REVISION"}>
-                    {ASSESSMENT_STATUS_LABELS[asm.status]}
-                  </NeutralMark>
-                </div>
-
-                <DocumentHeaderBlock
-                  items={[
-                    { label: "Periode", value: asm.periodName },
-                    { label: "Direktorat / Divisi", value: `${asm.directorateName} / ${asm.divisionName}` },
-                    {
-                      label: ORG_UNIT_TYPE_LABELS[asm.orgUnitType],
-                      value: `${asm.departmentCode} - ${asm.departmentName}`,
-                    },
-                    { label: "Auditor", value: asm.auditorNames },
-                    {
-                      label: "Jadwal Audit",
-                      value: asm.auditDate
-                        ? formatDateWib(asm.auditDate)
-                        : "Belum dijadwalkan",
-                    },
-                    {
-                      label: "Lokasi",
-                      value:
-                        [asm.location, asm.room].filter(Boolean).join(" / ") || "-",
-                    },
-                  ]}
-                />
-
-                <div className="overflow-x-auto rounded-panel border border-line bg-surface">
-                  <table className="w-full border-collapse text-left text-[14px]">
-                    <thead>
-                      <tr className="border-b border-line bg-paper text-[13px] font-semibold text-ink-soft">
-                        <th className="px-3 py-2">Kategori</th>
-                        <th className="px-3 py-2 w-36">Terjawab</th>
-                        <th className="px-3 py-2 w-40">Dengan Evidence</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {asm.categories.map((cat) => (
-                        <tr key={cat.categoryCode}>
-                          <td className="px-3 py-2.5 font-semibold text-ink">
-                            {cat.categoryName}
-                          </td>
-                          <td className="px-3 py-2.5 tabular-nums">
-                            {cat.answered} / {cat.total}
-                          </td>
-                          <td className="px-3 py-2.5 tabular-nums">
-                            <span
-                              className={
-                                cat.withEvidence === cat.total
-                                  ? "font-semibold text-success-text"
-                                  : "text-ink"
-                              }
-                            >
-                              {cat.withEvidence} / {cat.total}
-                            </span>
-                          </td>
-                        </tr>
+              {sessionsWithResults.length > 1 && selectedSummarySession ? (
+                <form
+                  method="get"
+                  className="flex flex-wrap items-end gap-2"
+                >
+                  <label className="space-y-1">
+                    <span className="block text-[12px] font-semibold text-ink-soft">
+                      Pilih sesi hasil
+                    </span>
+                    <select
+                      name="sessionId"
+                      defaultValue={selectedSummarySession.id}
+                      className="block min-w-[240px] min-h-[40px] rounded-input border border-line bg-surface px-3.5 py-2 text-[13px] text-ink shadow-[0_1px_2px_rgba(15,29,51,0.03)] focus:border-accent focus:ring-2 focus:ring-accent/15 focus:outline-none"
+                    >
+                      {sessionsWithResults.map((asm) => (
+                        <option key={asm.id} value={asm.id}>
+                          {asm.periodName} - {asm.standardCode} ({asm.departmentCode})
+                        </option>
                       ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                {asm.resultSummary ? (
-                  <AuditeeAssessmentSummaryPanel
-                    standardCode={asm.standardCode}
-                    standardVersion={asm.standardVersion}
-                    unitLabel={`${asm.departmentCode} - ${asm.departmentName}`}
-                    summary={asm.resultSummary}
-                  />
-                ) : null}
-
-                <div>
-                  <Link
-                    href={continueHref}
-                    className="inline-flex min-h-[40px] items-center rounded-control bg-accent px-4 py-2 text-[14px] font-semibold text-white hover:bg-accent-strong"
+                    </select>
+                  </label>
+                  <button
+                    type="submit"
+                    className="inline-flex min-h-[40px] items-center rounded-button bg-navy-deep px-5 text-[13px] font-semibold text-white hover:bg-accent cursor-pointer"
                   >
-                    {actionLabel}
-                  </Link>
-                </div>
-              </section>
-            );
-          })}
-        </div>
+                    Tampilkan
+                  </button>
+                </form>
+              ) : null}
+            </div>
+
+            {selectedSummarySession && selectedSummarySession.resultSummary ? (
+              <AuditeeAssessmentSummaryPanel
+                standardCode={selectedSummarySession.standardCode}
+                standardVersion={selectedSummarySession.standardVersion}
+                unitLabel={`${selectedSummarySession.departmentCode} - ${selectedSummarySession.departmentName}`}
+                periodLabel={selectedSummarySession.periodName}
+                summary={selectedSummarySession.resultSummary}
+              />
+            ) : (
+              <StateNotice
+                title="Belum ada hasil self assessment yang dapat ditampilkan"
+                description="Grafik Radar, Finding Score, dan persentase kepatuhan akan tampil setelah Anda menyelesaikan pengisian dan mengirim sesi ke auditor."
+              />
+            )}
+          </section>
+
+          <section className="space-y-3">
+            <div>
+              <h2 className="font-serif text-[20px] font-semibold text-ink">
+                Daftar Sesi Self Assessment ({auditeeData.assessments.length})
+              </h2>
+              <p className="text-[13px] text-ink-soft">
+                Pilih sesi untuk melihat detail kelengkapan per kategori, grafik
+                hasil, atau membuka lembar kerja pengisian.
+              </p>
+            </div>
+
+            <div className="overflow-x-auto rounded-panel border border-line bg-surface">
+              <table className="w-full border-collapse text-left text-[14px]">
+                <thead>
+                  <tr className="border-b border-line bg-paper text-[13px] font-semibold text-ink-soft">
+                    <th className="px-3 py-2.5">Periode</th>
+                    <th className="px-3 py-2.5">Standar</th>
+                    <th className="px-3 py-2.5">Unit</th>
+                    <th className="px-3 py-2.5">Progres Pengisian</th>
+                    <th className="px-3 py-2.5">Status</th>
+                    <th className="px-3 py-2.5 w-28">Skor</th>
+                    <th className="px-3 py-2.5 w-1 whitespace-nowrap">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {auditeeData.assessments.map((asm) => {
+                    const totalQuestions = asm.categories.reduce(
+                      (sum, cat) => sum + cat.total,
+                      0
+                    );
+                    const totalAnswered = asm.categories.reduce(
+                      (sum, cat) => sum + cat.answered,
+                      0
+                    );
+                    const totalWithEvidence = asm.categories.reduce(
+                      (sum, cat) => sum + cat.withEvidence,
+                      0
+                    );
+                    return (
+                      <tr key={asm.id}>
+                        <td className="px-3 py-2.5">
+                          <p className="font-semibold text-ink">
+                            {asm.periodName}
+                          </p>
+                          <p className="mt-0.5 text-[12px] text-ink-soft">
+                            Periode {PERIOD_STATUS_LABELS[asm.periodStatus]}
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5 tabular-nums font-semibold text-ink">
+                          {asm.standardCode} ({asm.standardVersion})
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span className="font-semibold text-ink tabular-nums">
+                            {asm.departmentCode}
+                          </span>{" "}
+                          <span className="text-ink-soft">
+                            - {asm.departmentName}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 tabular-nums">
+                          <p className="text-ink">
+                            {totalAnswered} / {totalQuestions} terjawab
+                          </p>
+                          <p
+                            className={`text-[12px] ${
+                              totalQuestions > 0 &&
+                              totalWithEvidence === totalQuestions
+                                ? "font-semibold text-success-text"
+                                : "text-ink-soft"
+                            }`}
+                          >
+                            {totalWithEvidence} / {totalQuestions} lengkap
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex flex-wrap gap-1.5">
+                            {asm.periodStatus === "CLOSED" ? (
+                              <NeutralMark>Periode Ditutup</NeutralMark>
+                            ) : null}
+                            <NeutralMark
+                              emphasized={asm.status === "NEEDS_REVISION"}
+                            >
+                              {ASSESSMENT_STATUS_LABELS[asm.status]}
+                            </NeutralMark>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 font-semibold tabular-nums text-ink">
+                          {asm.resultSummary
+                            ? formatScore(asm.resultSummary.overallScore)
+                            : "-"}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <Link
+                            href={`/sessions/${asm.id}`}
+                            className="inline-flex min-h-[34px] items-center rounded-button bg-navy-deep px-4 py-1 text-[13px] font-semibold text-white hover:bg-accent"
+                          >
+                            Detail sesi
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
       )}
 
       {auditeeData.openFindings.length > 0 ? (
