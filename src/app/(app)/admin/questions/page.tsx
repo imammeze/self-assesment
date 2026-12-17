@@ -69,7 +69,7 @@ export default async function AdminQuestionsPage({ searchParams }: PageProps) {
             id="f-std"
             name="standardId"
             defaultValue={params.standardId ?? ""}
-            className="block w-full min-h-[38px] rounded-control border border-line-strong bg-surface px-2.5 text-[14px]"
+            className="block w-full min-h-[42px] rounded-input border border-line bg-surface px-3.5 py-2 text-[14px] text-ink shadow-[0_1px_2px_rgba(15,29,51,0.03)] focus:border-accent focus:ring-2 focus:ring-accent/15 focus:outline-none"
           >
             <option value="">Semua standar</option>
             {data.standards.map((s) => (
@@ -91,7 +91,7 @@ export default async function AdminQuestionsPage({ searchParams }: PageProps) {
             id="f-cat"
             name="categoryId"
             defaultValue={params.categoryId ?? ""}
-            className="block w-full min-h-[38px] rounded-control border border-line-strong bg-surface px-2.5 text-[14px]"
+            className="block w-full min-h-[42px] rounded-input border border-line bg-surface px-3.5 py-2 text-[14px] text-ink shadow-[0_1px_2px_rgba(15,29,51,0.03)] focus:border-accent focus:ring-2 focus:ring-accent/15 focus:outline-none"
           >
             <option value="">Semua kategori</option>
             {data.categories.map((c) => (
@@ -113,7 +113,7 @@ export default async function AdminQuestionsPage({ searchParams }: PageProps) {
             id="f-dept"
             name="orgUnitId"
             defaultValue={params.orgUnitId ?? ""}
-            className="block w-full min-h-[38px] rounded-control border border-line-strong bg-surface px-2.5 text-[14px]"
+            className="block w-full min-h-[42px] rounded-input border border-line bg-surface px-3.5 py-2 text-[14px] text-ink shadow-[0_1px_2px_rgba(15,29,51,0.03)] focus:border-accent focus:ring-2 focus:ring-accent/15 focus:outline-none"
           >
             <option value="">Semua unit</option>
             {data.orgUnits.map((d) => (
@@ -135,7 +135,7 @@ export default async function AdminQuestionsPage({ searchParams }: PageProps) {
             id="f-status"
             name="status"
             defaultValue={statusParam}
-            className="block w-full min-h-[38px] rounded-control border border-line-strong bg-surface px-2.5 text-[14px]"
+            className="block w-full min-h-[42px] rounded-input border border-line bg-surface px-3.5 py-2 text-[14px] text-ink shadow-[0_1px_2px_rgba(15,29,51,0.03)] focus:border-accent focus:ring-2 focus:ring-accent/15 focus:outline-none"
           >
             <option value="ACTIVE">Aktif</option>
             <option value="ARCHIVED">Arsip</option>
@@ -156,21 +156,21 @@ export default async function AdminQuestionsPage({ searchParams }: PageProps) {
             type="search"
             defaultValue={params.q ?? ""}
             placeholder="Teks atau klausul"
-            className="block w-full min-h-[38px] rounded-control border border-line-strong bg-surface px-2.5 text-[14px]"
+            className="block w-full min-h-[42px] rounded-input border border-line bg-surface px-3.5 py-2 text-[14px] text-ink placeholder:text-ink-soft/75 shadow-[0_1px_2px_rgba(15,29,51,0.03)] focus:border-accent focus:ring-2 focus:ring-accent/15 focus:outline-none"
           />
         </div>
 
         <div className="flex gap-2">
           <button
             type="submit"
-            className="inline-flex min-h-[38px] flex-1 items-center justify-center rounded-control bg-accent px-3 text-[14px] font-semibold text-white hover:bg-accent-strong"
+            className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-button bg-navy-deep px-5 text-[14px] font-semibold text-white hover:bg-accent cursor-pointer"
           >
             Filter
           </button>
           {hasFilter ? (
             <Link
               href="/admin/questions"
-              className="inline-flex min-h-[38px] items-center rounded-control border border-line-strong bg-surface px-3 text-[14px] font-semibold text-ink hover:bg-paper"
+              className="inline-flex min-h-[40px] items-center rounded-button border border-line bg-surface px-4 text-[14px] font-semibold text-ink hover:bg-paper hover:border-line-strong"
             >
               Reset
             </Link>

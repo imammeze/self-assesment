@@ -75,3 +75,38 @@ export function partitionQuestionsForDelete<
   }
   return { deletableIds, usedIds };
 }
+
+export function detectStandardByFilename<
+  T extends { id: string; code: string; name: string },
+>(filename: string, standards: readonly T[]): T | null {
+  const normalized = filename
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, " ")
+    .trim();
+  if (!normalized) return null;
+
+  const matches: T[] = [];
+  for (const std of standards) {
+    const codeTokens = std.code
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, " ")
+      .trim();
+    const compactCode = std.code.toUpperCase().replace(/[^A-Z0-9]+/g, "");
+    const numberMatch = /\d{4,5}/.exec(std.code);
+    const stdNumber = numberMatch ? numberMatch[0] : null;
+
+    const padded = ` ${normalized} `;
+    const matchedCode =
+      (codeTokens && padded.includes(` ${codeTokens} `)) ||
+      (compactCode && padded.includes(` ${compactCode} `));
+    const matchedNumber = Boolean(
+      stdNumber && padded.includes(` ${stdNumber} `)
+    );
+
+    if (matchedCode || matchedNumber) {
+      matches.push(std);
+    }
+  }
+
+  return matches.length === 1 ? (matches[0] ?? null) : null;
+}

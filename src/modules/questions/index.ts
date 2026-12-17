@@ -1,4 +1,8 @@
-export { listQuestionsForAdmin, type QuestionFilter } from "./queries";
+export {
+  listQuestionsForAdmin,
+  getQuestionImportTemplateContext,
+  type QuestionFilter,
+} from "./queries";
 export {
   createQuestionAction,
   updateQuestionAction,
@@ -22,3 +26,8 @@ export {
   type ExcelRowIssue,
   type ParsedQuestionRow,
 } from "./excel-import";
+export {
+  buildQuestionImportTemplateBuffer,
+  QUESTION_TEMPLATE_HEADERS,
+  type QuestionTemplateContext,
+} from "./excel-template";

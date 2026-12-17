@@ -7,7 +7,7 @@ import { Dialog } from "@/components/ui/Dialog";
 import { Field, Input, Select, Textarea } from "@/components/ui/Field";
 import { NeutralMark } from "@/components/ui/StatusMark";
 import { StateNotice } from "@/components/ui/StateNotice";
-import { UploadIcon } from "@/components/ui/icons";
+import { DownloadIcon, UploadIcon } from "@/components/ui/icons";
 import {
   archiveQuestionAction,
   bulkDeleteQuestionsAction,
@@ -19,7 +19,10 @@ import {
   previewExcelImportAction,
   updateQuestionAction,
 } from "@/modules/questions/actions";
-import { getQuestionDeleteBlockReason } from "@/modules/questions/filter";
+import {
+  detectStandardByFilename,
+  getQuestionDeleteBlockReason,
+} from "@/modules/questions/filter";
 import {
   DEFAULT_OPTION_LABELS,
   DEFAULT_OPTION_SCORES,
@@ -152,9 +155,17 @@ export function QuestionsManager({
 
   // Dialog impor Excel
   const [importOpen, setImportOpen] = useState(false);
-  const [importStandardId, setImportStandardId] = useState(standards[0]?.id ?? "");
+  const [importStandardId, setImportStandardId] = useState(
+    activeFilter.standardId ?? ""
+  );
   const [importFile, setImportFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ExcelImportPreview | null>(null);
+
+  const selectedImportStandard =
+    standards.find((s) => s.id === importStandardId) ?? null;
+  const detectedFileStandard = importFile
+    ? detectStandardByFilename(importFile.name, standards)
+    : null;
 
   const filteredCats = categories.filter((c) => c.standardId === stdId);
   const filteredClauses = clauses.filter(
@@ -162,7 +173,7 @@ export function QuestionsManager({
   );
 
   function openNewQuestion() {
-    const firstStd = standards[0]?.id ?? "";
+    const firstStd = activeFilter.standardId || (standards[0]?.id ?? "");
     const firstCat = categories.find((c) => c.standardId === firstStd)?.id ?? "";
     const firstClause =
       clauses.find((cl) => cl.categoryId === firstCat)?.id ?? "";
@@ -244,8 +255,22 @@ export function QuestionsManager({
     });
   }
 
+  function openImportDialog() {
+    setImportStandardId(activeFilter.standardId ?? "");
+    setImportFile(null);
+    setPreview(null);
+    setImportOpen(true);
+  }
+
   function handlePreviewExcel(e: FormEvent) {
     e.preventDefault();
+    if (!importStandardId) {
+      setMessage({
+        tone: "err",
+        text: "Pilih Standar ISO tujuan terlebih dahulu sebelum pratinjau.",
+      });
+      return;
+    }
     if (!importFile) {
       setMessage({ tone: "err", text: "Pilih berkas Excel (.xlsx) terlebih dahulu." });
       return;
@@ -266,7 +291,14 @@ export function QuestionsManager({
   }
 
   function handleCommitImport() {
-    if (!importFile || !importStandardId) return;
+    if (!importStandardId) {
+      setMessage({
+        tone: "err",
+        text: "Pilih Standar ISO tujuan terlebih dahulu.",
+      });
+      return;
+    }
+    if (!importFile) return;
     setMessage(null);
     const fd = new FormData();
     fd.append("file", importFile);
@@ -278,13 +310,14 @@ export function QuestionsManager({
         setMessage({ tone: "err", text: res.error });
         return;
       }
+      const targetStdLabel = selectedImportStandard?.code ?? "standar tujuan";
       const unknownNote =
         res.data.unknownDepartments.length > 0
           ? ` Kode unit belum terdaftar di Organisasi (${res.data.unknownDepartments.join(", ")}) disimpan tanpa target unit agar tidak terbuka ke unit lain. Daftarkan unit di menu Organisasi lalu sunting target atau impor ulang.`
           : "";
       setMessage({
         tone: "ok",
-        text: `Berhasil mengimpor ${res.data.importedCount} pertanyaan (${res.data.skippedIssueCount} baris tidak lengkap dilewati).${unknownNote}`,
+        text: `Berhasil mengimpor ${res.data.importedCount} pertanyaan ke ${targetStdLabel} (${res.data.skippedIssueCount} baris tidak lengkap dilewati).${unknownNote}`,
       });
       setImportOpen(false);
       setPreview(null);
@@ -407,7 +440,7 @@ export function QuestionsManager({
           <Button variant="secondary" onClick={() => setBulkOpen(true)}>
             Ubah bobot per kategori
           </Button>
-          <Button variant="secondary" onClick={() => setImportOpen(true)}>
+          <Button variant="secondary" onClick={openImportDialog}>
             <UploadIcon size={15} />
             Impor Excel
           </Button>
@@ -942,6 +975,30 @@ export function QuestionsManager({
         maxWidthClass="max-w-3xl"
       >
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-control border border-line bg-paper/70 px-3.5 py-2.5">
+            <div className="space-y-0.5 text-[13px]">
+              <p className="font-semibold text-ink">
+                Template Excel Impor Pertanyaan
+              </p>
+              <p className="text-ink-soft">
+                {selectedImportStandard
+                  ? `Menyesuaikan struktur database dengan daftar unit auditee, kategori, dan klausul aktif ${selectedImportStandard.code}.`
+                  : "Menyesuaikan struktur database dengan daftar unit auditee, kategori, dan klausul aktif."}
+              </p>
+            </div>
+            <a
+              href={
+                importStandardId
+                  ? `/api/questions/template?standardId=${encodeURIComponent(importStandardId)}`
+                  : "/api/questions/template"
+              }
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-button border border-line bg-surface px-4 py-1.5 text-[13px] font-semibold text-accent hover:border-line-strong hover:bg-paper"
+            >
+              <DownloadIcon size={14} />
+              Unduh template (.xlsx)
+            </a>
+          </div>
+
           <form onSubmit={handlePreviewExcel} className="space-y-3">
             <div className="grid gap-3 sm:grid-cols-2">
               <Field id="imp-std" label="Standar ISO tujuan" required>
@@ -951,9 +1008,10 @@ export function QuestionsManager({
                   onChange={(e) => setImportStandardId(e.target.value)}
                   required
                 >
+                  <option value="">-- Pilih Standar ISO tujuan --</option>
                   {standards.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.code} - {s.name}
+                      {s.name}
                     </option>
                   ))}
                 </Select>
@@ -964,14 +1022,42 @@ export function QuestionsManager({
                   type="file"
                   accept=".xlsx"
                   onChange={(e) => {
-                    setImportFile(e.target.files?.[0] ?? null);
+                    const file = e.target.files?.[0] ?? null;
+                    setImportFile(file);
                     setPreview(null);
+                    if (file && !importStandardId) {
+                      const detected = detectStandardByFilename(
+                        file.name,
+                        standards
+                      );
+                      if (detected) {
+                        setImportStandardId(detected.id);
+                      }
+                    }
                   }}
-                  className="block w-full text-[14px] text-ink file:mr-3 file:rounded-control file:border file:border-line-strong file:bg-paper file:px-3 file:py-1.5 file:text-[13px] file:font-semibold"
+                  className="block w-full text-[14px] text-ink file:mr-3 file:rounded-button file:border file:border-line file:bg-paper file:px-3.5 file:py-1.5 file:text-[13px] file:font-semibold"
                 />
               </Field>
             </div>
-            <Button type="submit" variant="secondary" disabled={isPending || !importFile}>
+            {detectedFileStandard &&
+            selectedImportStandard &&
+            detectedFileStandard.id !== selectedImportStandard.id ? (
+              <div
+                role="alert"
+                className="rounded-control border border-status-ofi-fg/40 bg-status-ofi-bg px-3 py-2 text-[13px] text-status-ofi-fg"
+              >
+                Perhatian: nama berkas mengacu ke{" "}
+                <strong>{detectedFileStandard.code}</strong>, sedangkan Standar
+                ISO tujuan yang dipilih adalah{" "}
+                <strong>{selectedImportStandard.code}</strong>. Pastikan pilihan
+                standar tujuan sudah sesuai.
+              </div>
+            ) : null}
+            <Button
+              type="submit"
+              variant="secondary"
+              disabled={isPending || !importFile || !importStandardId}
+            >
               {isPending ? "Memeriksa berkas..." : "Pratinjau berkas"}
             </Button>
           </form>
@@ -1054,12 +1140,16 @@ export function QuestionsManager({
                 </Button>
                 <Button
                   variant="primary"
-                  disabled={isPending || preview.validRows.length === 0}
+                  disabled={
+                    isPending ||
+                    !importStandardId ||
+                    preview.validRows.length === 0
+                  }
                   onClick={handleCommitImport}
                 >
                   {isPending
                     ? "Mengimpor..."
-                    : `Impor ${preview.validRows.length} pertanyaan valid`}
+                    : `Impor ${preview.validRows.length} pertanyaan ke ${selectedImportStandard?.code ?? "standar tujuan"}`}
                 </Button>
               </div>
             </div>

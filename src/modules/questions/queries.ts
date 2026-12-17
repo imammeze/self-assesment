@@ -1,5 +1,7 @@
 import { db } from "@/lib/db";
+import { ORG_UNIT_TYPE_LABELS } from "@/lib/labels";
 import type { SessionUser } from "@/lib/rbac";
+import type { QuestionTemplateContext } from "./excel-template";
 import { buildQuestionFilterWhere, type QuestionFilter } from "./filter";
 
 export type { QuestionFilter };
@@ -96,5 +98,93 @@ export async function listQuestionsForAdmin(
     categories,
     clauses,
     orgUnits,
+  };
+}
+
+export async function getQuestionImportTemplateContext(
+  user: SessionUser,
+  standardId?: string
+): Promise<QuestionTemplateContext> {
+  if (!user.isAdmin) {
+    throw new Error("Akses ditolak.");
+  }
+
+  const standard = standardId
+    ? await db.isoStandard.findUnique({
+        where: { id: standardId },
+        select: { id: true, code: true, name: true, version: true },
+      })
+    : null;
+
+  const standardScope = standard
+    ? { standardId: standard.id }
+    : { standard: { isActive: true } };
+
+  const [categories, clauses, orgUnits] = await Promise.all([
+    db.category.findMany({
+      where: { status: "ACTIVE", ...standardScope },
+      orderBy: [
+        { standard: { code: "asc" } },
+        { sortOrder: "asc" },
+        { code: "asc" },
+      ],
+      select: {
+        code: true,
+        name: true,
+        standard: { select: { code: true } },
+      },
+    }),
+    db.clause.findMany({
+      where: { status: "ACTIVE", ...standardScope },
+      orderBy: [
+        { standard: { code: "asc" } },
+        { category: { sortOrder: "asc" } },
+        { sortOrder: "asc" },
+        { code: "asc" },
+      ],
+      select: {
+        code: true,
+        title: true,
+        standard: { select: { code: true } },
+        category: { select: { name: true } },
+      },
+    }),
+    db.orgUnit.findMany({
+      where: { isActive: true, isAuditable: true },
+      orderBy: [{ type: "asc" }, { code: "asc" }],
+      select: {
+        type: true,
+        code: true,
+        name: true,
+        parent: { select: { code: true } },
+      },
+    }),
+  ]);
+
+  return {
+    standard: standard
+      ? {
+          code: standard.code,
+          name: standard.name,
+          version: standard.version,
+        }
+      : null,
+    categories: categories.map((c) => ({
+      standardCode: c.standard.code,
+      code: c.code,
+      name: c.name,
+    })),
+    clauses: clauses.map((cl) => ({
+      standardCode: cl.standard.code,
+      categoryName: cl.category.name,
+      code: cl.code,
+      title: cl.title,
+    })),
+    orgUnits: orgUnits.map((u) => ({
+      typeLabel: ORG_UNIT_TYPE_LABELS[u.type],
+      code: u.code,
+      name: u.name,
+      parentCode: u.parent?.code ?? null,
+    })),
   };
 }
