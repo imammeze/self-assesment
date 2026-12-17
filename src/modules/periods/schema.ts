@@ -6,6 +6,7 @@ export const createPeriodSchema = z
     year: z.coerce.number().int().min(2020).max(2100),
     startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format tanggal mulai YYYY-MM-DD."),
     endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format tanggal selesai YYYY-MM-DD."),
+    autoCloseOnEndDate: z.boolean().default(false),
     standardIds: z
       .array(z.string().min(1))
       .min(1, "Pilih minimal satu standar ISO untuk periode ini."),
@@ -14,6 +15,25 @@ export const createPeriodSchema = z
     path: ["endDate"],
     message: "Tanggal selesai tidak boleh lebih awal dari tanggal mulai.",
   });
+
+export const updatePeriodSchema = z
+  .object({
+    periodId: z.string().min(1),
+    name: z.string().trim().min(3, "Nama periode minimal 3 karakter.").max(120),
+    year: z.coerce.number().int().min(2020).max(2100),
+    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format tanggal mulai YYYY-MM-DD."),
+    endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format tanggal selesai YYYY-MM-DD."),
+    autoCloseOnEndDate: z.boolean(),
+  })
+  .refine((data) => data.endDate >= data.startDate, {
+    path: ["endDate"],
+    message: "Tanggal selesai tidak boleh lebih awal dari tanggal mulai.",
+  });
+
+export const reopenPeriodSchema = z.object({
+  periodId: z.string().min(1),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format tanggal selesai YYYY-MM-DD."),
+});
 
 export const periodIdSchema = z.object({
   periodId: z.string().min(1),

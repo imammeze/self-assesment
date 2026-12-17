@@ -23,11 +23,14 @@ import {
   deleteAssessmentAction,
   deletePeriodAction,
   openPeriodAction,
+  reopenPeriodAction,
+  updatePeriodAction,
 } from "@/modules/periods/actions";
 import {
-  getAssessmentDeleteBlockReason,
-  getPeriodDeleteBlockReason,
+  getAssessmentDeleteWarning,
+  getPeriodDeleteWarning,
 } from "@/modules/periods/delete-guard";
+import { getDefaultReopenEndDate } from "@/modules/periods/lifecycle";
 
 interface StdRef {
   id: string;
@@ -85,6 +88,7 @@ interface PeriodRow {
   startDate: Date | string;
   endDate: Date | string;
   status: PeriodStatusKey;
+  autoCloseOnEndDate: boolean;
   standards: Array<{ standard: StdRef }>;
   assessments: AssessmentRow[];
 }
@@ -110,9 +114,24 @@ export function PeriodsManager({
   const [year, setYear] = useState(String(new Date().getFullYear()));
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [autoCloseOnEndDate, setAutoCloseOnEndDate] = useState(false);
   const [selectedStdIds, setSelectedStdIds] = useState<string[]>(
     standards[0] ? [standards[0].id] : []
   );
+
+  const [editingPeriod, setEditingPeriod] = useState<PeriodRow | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editYear, setEditYear] = useState("");
+  const [editStartDate, setEditStartDate] = useState("");
+  const [editEndDate, setEditEndDate] = useState("");
+  const [editAutoClose, setEditAutoClose] = useState(false);
+  const [editPeriodError, setEditPeriodError] = useState<string | null>(null);
+
+  const [reopeningPeriod, setReopeningPeriod] = useState<PeriodRow | null>(
+    null
+  );
+  const [reopenEndDate, setReopenEndDate] = useState("");
+  const [reopenError, setReopenError] = useState<string | null>(null);
 
   const [editingAsm, setEditingAsm] = useState<AssessmentRow | null>(null);
   const [primaryAuditorId, setPrimaryAuditorId] = useState("");
@@ -148,6 +167,24 @@ export function PeriodsManager({
     setRoom(asm.room ?? "");
   }
 
+  function openEditPeriodDialog(period: PeriodRow) {
+    setEditingPeriod(period);
+    setEditName(period.name);
+    setEditYear(String(period.year));
+    setEditStartDate(formatDateInput(period.startDate));
+    setEditEndDate(formatDateInput(period.endDate));
+    setEditAutoClose(period.autoCloseOnEndDate);
+    setEditPeriodError(null);
+  }
+
+  function openReopenPeriodDialog(period: PeriodRow) {
+    setReopeningPeriod(period);
+    setReopenEndDate(
+      getDefaultReopenEndDate(period.endDate, period.autoCloseOnEndDate)
+    );
+    setReopenError(null);
+  }
+
   function handleCreatePeriod(e: FormEvent) {
     e.preventDefault();
     setMessage(null);
@@ -157,6 +194,7 @@ export function PeriodsManager({
         year: Number(year),
         startDate,
         endDate,
+        autoCloseOnEndDate,
         standardIds: selectedStdIds,
       });
       if (!res.ok) {
@@ -169,6 +207,57 @@ export function PeriodsManager({
       });
       setCreateOpen(false);
       setName("");
+      setAutoCloseOnEndDate(false);
+      router.refresh();
+    });
+  }
+
+  function handleUpdatePeriod(e: FormEvent) {
+    e.preventDefault();
+    if (!editingPeriod) return;
+    setEditPeriodError(null);
+    setMessage(null);
+    startTransition(async () => {
+      const res = await updatePeriodAction({
+        periodId: editingPeriod.id,
+        name: editName,
+        year: Number(editYear),
+        startDate: editStartDate,
+        endDate: editEndDate,
+        autoCloseOnEndDate: editAutoClose,
+      });
+      if (!res.ok) {
+        setEditPeriodError(res.error);
+        return;
+      }
+      setMessage({
+        tone: "ok",
+        text: `Pengaturan periode '${editName}' diperbarui.`,
+      });
+      setEditingPeriod(null);
+      router.refresh();
+    });
+  }
+
+  function handleConfirmReopenPeriod(e: FormEvent) {
+    e.preventDefault();
+    if (!reopeningPeriod) return;
+    setReopenError(null);
+    setMessage(null);
+    startTransition(async () => {
+      const res = await reopenPeriodAction({
+        periodId: reopeningPeriod.id,
+        endDate: reopenEndDate,
+      });
+      if (!res.ok) {
+        setReopenError(res.error);
+        return;
+      }
+      setMessage({
+        tone: "ok",
+        text: `Periode '${reopeningPeriod.name}' dibuka kembali hingga ${formatDateWib(`${reopenEndDate}T00:00:00.000Z`)}.`,
+      });
+      setReopeningPeriod(null);
       router.refresh();
     });
   }
@@ -281,8 +370,8 @@ export function PeriodsManager({
     });
   }
 
-  const periodDeleteBlockReason = deletingPeriod
-    ? getPeriodDeleteBlockReason({
+  const periodDeleteWarning = deletingPeriod
+    ? getPeriodDeleteWarning({
         status: deletingPeriod.status,
         assessments: deletingPeriod.assessments.map((a) => ({
           status: a.status,
@@ -291,8 +380,8 @@ export function PeriodsManager({
       })
     : null;
 
-  const assessmentDeleteBlockReason = deletingAssessment
-    ? getAssessmentDeleteBlockReason({
+  const assessmentDeleteWarning = deletingAssessment
+    ? getAssessmentDeleteWarning({
         status: deletingAssessment.status,
         ...deletingAssessment.usage,
       })
@@ -344,11 +433,17 @@ export function PeriodsManager({
                     <NeutralMark emphasized={period.status === "OPEN"}>
                       {PERIOD_STATUS_LABELS[period.status]}
                     </NeutralMark>
+                    {period.autoCloseOnEndDate ? (
+                      <NeutralMark>Tutup otomatis</NeutralMark>
+                    ) : null}
                   </div>
                   <p className="text-[13px] text-ink-soft tabular-nums">
                     Tahun {period.year} | {formatDateWib(period.startDate)} s.d.{" "}
                     {formatDateWib(period.endDate)} | Standar:{" "}
-                    {period.standards.map((s) => s.standard.code).join(", ")}
+                    {period.standards.map((s) => s.standard.code).join(", ")} |{" "}
+                    {period.autoCloseOnEndDate
+                      ? "Tutup otomatis setelah tanggal selesai"
+                      : "Tutup manual oleh Admin"}
                   </p>
                 </div>
 
@@ -373,6 +468,24 @@ export function PeriodsManager({
                       Tutup periode
                     </Button>
                   ) : null}
+                  {period.status === "CLOSED" ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={isPending}
+                      onClick={() => openReopenPeriodDialog(period)}
+                    >
+                      Buka kembali periode
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={isPending}
+                    onClick={() => openEditPeriodDialog(period)}
+                  >
+                    Ubah
+                  </Button>
                   <Button
                     variant="danger"
                     size="sm"
@@ -469,7 +582,7 @@ export function PeriodsManager({
                               </Button>
                               <Link
                                 href={`/assessments/${asm.id}`}
-                                className="inline-flex min-h-[30px] items-center rounded-control border border-line-strong bg-surface px-2.5 py-1 text-[13px] font-semibold text-accent hover:bg-paper"
+                                className="inline-flex min-h-[34px] items-center rounded-button border border-line bg-surface px-4 py-1 text-[13px] font-semibold text-accent hover:bg-paper hover:border-line-strong"
                               >
                                 Buka lembar
                               </Link>
@@ -545,6 +658,28 @@ export function PeriodsManager({
               />
             </Field>
           </div>
+
+          <label
+            htmlFor="p-autoclose"
+            className="flex items-start gap-2.5 rounded-control border border-line bg-paper/60 px-3 py-2.5 text-[14px] text-ink cursor-pointer"
+          >
+            <input
+              id="p-autoclose"
+              type="checkbox"
+              checked={autoCloseOnEndDate}
+              onChange={(e) => setAutoCloseOnEndDate(e.target.checked)}
+              className="mt-0.5 h-4 w-4 accent-accent"
+            />
+            <span>
+              <span className="font-semibold">
+                Tutup periode otomatis setelah tanggal selesai
+              </span>
+              <span className="block text-[12px] text-ink-soft">
+                Bila dicentang, periode akan otomatis ditutup mulai pukul 00.00 WIB
+                pada hari setelah tanggal selesai dan tetap bisa dibuka kembali oleh Admin.
+              </span>
+            </span>
+          </label>
 
           <fieldset className="space-y-2 rounded-control border border-line p-3">
             <legend className="px-1 text-[13px] font-semibold text-ink">
@@ -702,7 +837,7 @@ export function PeriodsManager({
             ? `Hapus Periode: ${deletingPeriod.name}`
             : "Hapus Periode"
         }
-        description="Hanya periode Draf atau periode yang belum memiliki jawaban, evidence, maupun temuan yang dapat dihapus permanen."
+        description="Periode beserta seluruh sesi assessment, jawaban, evidence, dan temuan di dalamnya akan dihapus permanen."
         maxWidthClass="max-w-md"
       >
         {deletingPeriod ? (
@@ -714,17 +849,16 @@ export function PeriodsManager({
               permanen dan tidak dapat dikembalikan.
             </p>
 
-            {periodDeleteBlockReason ? (
+            {periodDeleteWarning ? (
               <div
-                role="alert"
-                className="rounded-control border border-danger bg-status-major-bg/50 px-3 py-2 text-[13px] text-danger"
+                role="status"
+                className="rounded-control border border-status-ofi-fg/40 bg-status-ofi-bg/70 px-3 py-2 text-[13px] text-status-ofi-fg"
               >
-                {periodDeleteBlockReason}
+                {periodDeleteWarning}
               </div>
             ) : null}
 
-            {deletePeriodError &&
-            deletePeriodError !== periodDeleteBlockReason ? (
+            {deletePeriodError ? (
               <div
                 role="alert"
                 className="rounded-control border border-danger bg-status-major-bg/50 px-3 py-2 text-[13px] text-danger"
@@ -742,7 +876,7 @@ export function PeriodsManager({
               </Button>
               <Button
                 variant="danger"
-                disabled={isPending || Boolean(periodDeleteBlockReason)}
+                disabled={isPending}
                 onClick={handleConfirmDeletePeriod}
               >
                 {isPending ? "Menghapus..." : "Hapus permanen"}
@@ -765,7 +899,7 @@ export function PeriodsManager({
             ? `Hapus Assessment: ${deletingAssessment.standard.code} - ${deletingAssessment.orgUnit.code}`
             : "Hapus Assessment"
         }
-        description="Hanya assessment berstatus Draft yang belum memiliki jawaban, evidence, maupun temuan yang dapat dihapus."
+        description="Sesi assessment beserta seluruh snapshot pertanyaan, jawaban, evidence, dan temuan di dalamnya akan dihapus permanen."
         maxWidthClass="max-w-md"
       >
         {deletingAssessment ? (
@@ -781,17 +915,16 @@ export function PeriodsManager({
               pertanyaannya.
             </p>
 
-            {assessmentDeleteBlockReason ? (
+            {assessmentDeleteWarning ? (
               <div
-                role="alert"
-                className="rounded-control border border-danger bg-status-major-bg/50 px-3 py-2 text-[13px] text-danger"
+                role="status"
+                className="rounded-control border border-status-ofi-fg/40 bg-status-ofi-bg/70 px-3 py-2 text-[13px] text-status-ofi-fg"
               >
-                {assessmentDeleteBlockReason}
+                {assessmentDeleteWarning}
               </div>
             ) : null}
 
-            {deleteAssessmentError &&
-            deleteAssessmentError !== assessmentDeleteBlockReason ? (
+            {deleteAssessmentError ? (
               <div
                 role="alert"
                 className="rounded-control border border-danger bg-status-major-bg/50 px-3 py-2 text-[13px] text-danger"
@@ -809,13 +942,187 @@ export function PeriodsManager({
               </Button>
               <Button
                 variant="danger"
-                disabled={isPending || Boolean(assessmentDeleteBlockReason)}
+                disabled={isPending}
                 onClick={handleConfirmDeleteAssessment}
               >
                 {isPending ? "Menghapus..." : "Hapus permanen"}
               </Button>
             </div>
           </div>
+        ) : null}
+      </Dialog>
+
+      <Dialog
+        open={Boolean(editingPeriod)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setEditingPeriod(null);
+            setEditPeriodError(null);
+          }
+        }}
+        title={
+          editingPeriod ? `Ubah Periode: ${editingPeriod.name}` : "Ubah Periode"
+        }
+        description="Perbarui nama, jadwal tanggal, atau pengaturan penutupan otomatis untuk periode ini."
+      >
+        {editingPeriod ? (
+          <form onSubmit={handleUpdatePeriod} className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <Field id="ep-name" label="Nama periode" required>
+                  <Input
+                    id="ep-name"
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    required
+                  />
+                </Field>
+              </div>
+              <Field id="ep-year" label="Tahun" required>
+                <Input
+                  id="ep-year"
+                  type="number"
+                  value={editYear}
+                  onChange={(e) => setEditYear(e.target.value)}
+                  required
+                />
+              </Field>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field id="ep-start" label="Tanggal mulai" required>
+                <Input
+                  id="ep-start"
+                  type="date"
+                  value={editStartDate}
+                  onChange={(e) => setEditStartDate(e.target.value)}
+                  required
+                />
+              </Field>
+              <Field id="ep-end" label="Tanggal selesai" required>
+                <Input
+                  id="ep-end"
+                  type="date"
+                  value={editEndDate}
+                  onChange={(e) => setEditEndDate(e.target.value)}
+                  required
+                />
+              </Field>
+            </div>
+
+            <label
+              htmlFor="ep-autoclose"
+              className="flex items-start gap-2.5 rounded-control border border-line bg-paper/60 px-3 py-2.5 text-[14px] text-ink cursor-pointer"
+            >
+              <input
+                id="ep-autoclose"
+                type="checkbox"
+                checked={editAutoClose}
+                onChange={(e) => setEditAutoClose(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-accent"
+              />
+              <span>
+                <span className="font-semibold">
+                  Tutup periode otomatis setelah tanggal selesai
+                </span>
+                <span className="block text-[12px] text-ink-soft">
+                  Jika aktif, periode berstatus Dibuka otomatis menjadi Ditutup
+                  mulai pukul 00.00 WIB pada hari setelah tanggal selesai.
+                </span>
+              </span>
+            </label>
+
+            {editPeriodError ? (
+              <div
+                role="alert"
+                className="rounded-control border border-danger bg-status-major-bg/50 px-3 py-2 text-[13px] text-danger"
+              >
+                {editPeriodError}
+              </div>
+            ) : null}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                variant="secondary"
+                onClick={() => setEditingPeriod(null)}
+              >
+                Batal
+              </Button>
+              <Button type="submit" variant="primary" disabled={isPending}>
+                {isPending ? "Menyimpan..." : "Simpan perubahan"}
+              </Button>
+            </div>
+          </form>
+        ) : null}
+      </Dialog>
+
+      <Dialog
+        open={Boolean(reopeningPeriod)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setReopeningPeriod(null);
+            setReopenError(null);
+          }
+        }}
+        title={
+          reopeningPeriod
+            ? `Buka Kembali Periode: ${reopeningPeriod.name}`
+            : "Buka Kembali Periode"
+        }
+        description="Membuka kembali periode mempertahankan seluruh snapshot pertanyaan, jawaban, evidence, dan temuan yang sudah ada."
+        maxWidthClass="max-w-md"
+      >
+        {reopeningPeriod ? (
+          <form onSubmit={handleConfirmReopenPeriod} className="space-y-4">
+            <p className="text-[14px] text-ink">
+              Periode <strong>{reopeningPeriod.name}</strong> sebelumnya dijadwalkan
+              berakhir pada{" "}
+              <strong className="tabular-nums">
+                {formatDateWib(reopeningPeriod.endDate)}
+              </strong>
+              .
+            </p>
+
+            <Field
+              id="reopen-end"
+              label="Tanggal selesai baru"
+              hint={
+                reopeningPeriod.autoCloseOnEndDate
+                  ? "Tutup otomatis aktif: periode akan tetap terbuka hingga pukul 23.59 WIB pada tanggal ini lalu otomatis tertutup keesokan harinya."
+                  : "Tutup otomatis nonaktif: periode tetap terbuka hingga Admin menutupnya secara manual."
+              }
+              required
+            >
+              <Input
+                id="reopen-end"
+                type="date"
+                value={reopenEndDate}
+                onChange={(e) => setReopenEndDate(e.target.value)}
+                required
+              />
+            </Field>
+
+            {reopenError ? (
+              <div
+                role="alert"
+                className="rounded-control border border-danger bg-status-major-bg/50 px-3 py-2 text-[13px] text-danger"
+              >
+                {reopenError}
+              </div>
+            ) : null}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                variant="secondary"
+                onClick={() => setReopeningPeriod(null)}
+              >
+                Batal
+              </Button>
+              <Button type="submit" variant="primary" disabled={isPending}>
+                {isPending ? "Membuka..." : "Buka kembali periode"}
+              </Button>
+            </div>
+          </form>
         ) : null}
       </Dialog>
     </div>

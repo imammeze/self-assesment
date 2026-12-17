@@ -325,19 +325,20 @@ model AppSetting {
 }
 
 model Period {
-  id          String           @id @default(cuid())
-  name        String           @unique
-  year        Int
-  startDate   DateTime         @map("start_date") @db.Date
-  endDate     DateTime         @map("end_date") @db.Date
-  status      PeriodStatus     @default(DRAFT)
-  openedAt    DateTime?        @map("opened_at")
-  closedAt    DateTime?        @map("closed_at")
-  createdById String?          @map("created_by_id")
-  createdAt   DateTime         @default(now()) @map("created_at")
-  updatedAt   DateTime         @updatedAt @map("updated_at")
-  standards   PeriodStandard[]
-  assessments Assessment[]
+  id                 String           @id @default(cuid())
+  name               String           @unique
+  year               Int
+  startDate          DateTime         @map("start_date") @db.Date
+  endDate            DateTime         @map("end_date") @db.Date
+  status             PeriodStatus     @default(DRAFT)
+  autoCloseOnEndDate Boolean          @default(false) @map("auto_close_on_end_date")
+  openedAt           DateTime?        @map("opened_at")
+  closedAt           DateTime?        @map("closed_at")
+  createdById        String?          @map("created_by_id")
+  createdAt          DateTime         @default(now()) @map("created_at")
+  updatedAt          DateTime         @updatedAt @map("updated_at")
+  standards          PeriodStandard[]
+  assessments        Assessment[]
 
   @@index([status, year])
   @@map("periods")

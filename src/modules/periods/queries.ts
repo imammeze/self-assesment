@@ -1,53 +1,65 @@
 import { db } from "@/lib/db";
-import { expandDescendantUnitIds, type SessionUser } from "@/lib/rbac";
+import {
+  canAccessMonitoringDashboard,
+  canUserBeAuditorForUnit,
+  expandDescendantUnitIds,
+  type SessionUser,
+} from "@/lib/rbac";
+import { syncExpiredOpenPeriods } from "./sync";
+
+function queryRawPeriods() {
+  return db.period.findMany({
+    orderBy: [{ year: "desc" }, { startDate: "desc" }],
+    include: {
+      standards: {
+        include: {
+          standard: { select: { id: true, code: true, name: true } },
+        },
+      },
+      assessments: {
+        orderBy: [
+          { standard: { code: "asc" } },
+          { orgUnit: { code: "asc" } },
+        ],
+        include: {
+          standard: { select: { id: true, code: true, name: true } },
+          orgUnit: {
+            select: {
+              id: true,
+              type: true,
+              code: true,
+              name: true,
+              parent: {
+                select: {
+                  code: true,
+                  name: true,
+                  parent: { select: { code: true, name: true } },
+                },
+              },
+            },
+          },
+          auditors: {
+            orderBy: { slot: "asc" },
+            include: {
+              user: { select: { id: true, name: true, email: true } },
+            },
+          },
+          _count: { select: { questions: true } },
+        },
+      },
+    },
+  });
+}
 
 export async function listPeriodsForAdmin(user: SessionUser) {
   if (!user.isAdmin) {
     throw new Error("Akses ditolak.");
   }
 
+  await syncExpiredOpenPeriods();
+
   const [rawPeriods, standards, rawAuditors, allUnits] = await Promise.all([
-    db.period.findMany({
-      orderBy: [{ year: "desc" }, { startDate: "desc" }],
-      include: {
-        standards: {
-          include: {
-            standard: { select: { id: true, code: true, name: true } },
-          },
-        },
-        assessments: {
-          orderBy: [
-            { standard: { code: "asc" } },
-            { orgUnit: { code: "asc" } },
-          ],
-          include: {
-            standard: { select: { id: true, code: true, name: true } },
-            orgUnit: {
-              select: {
-                id: true,
-                type: true,
-                code: true,
-                name: true,
-                parent: {
-                  select: {
-                    code: true,
-                    name: true,
-                    parent: { select: { code: true, name: true } },
-                  },
-                },
-              },
-            },
-            auditors: {
-              orderBy: { slot: "asc" },
-              include: {
-                user: { select: { id: true, name: true, email: true } },
-              },
-            },
-            _count: { select: { questions: true } },
-          },
-        },
-      },
-    }),
+    queryRawPeriods(),
     db.isoStandard.findMany({
       where: { isActive: true },
       orderBy: { code: "asc" },
@@ -101,6 +113,41 @@ export async function listPeriodsForAdmin(user: SessionUser) {
   }));
 
   return { periods, standards, auditors };
+}
+
+export async function listPeriodsForAuditorMonitoring(user: SessionUser) {
+  if (!canAccessMonitoringDashboard(user)) {
+    throw new Error("Akses ditolak.");
+  }
+
+  await syncExpiredOpenPeriods();
+
+  const rawPeriods = await queryRawPeriods();
+  const isAuditorOnly = user.activeRole === "AUDITOR";
+
+  return rawPeriods.map((period) => ({
+    ...period,
+    assessments: period.assessments.map((asm) => {
+      const isAssignedToMe = asm.auditors.some((a) => a.user.id === user.id);
+      const isAllowedBySelfAuditRule = canUserBeAuditorForUnit(
+        user.blockedAuditUnitIds,
+        asm.orgUnitId
+      );
+      const isAuditeeOfUnit = user.orgUnitIds.includes(asm.orgUnitId);
+      const canOpenForValidation = !isAuditorOnly
+        ? true
+        : isAssignedToMe && isAllowedBySelfAuditRule;
+      const canViewReadOnly = !isAuditorOnly
+        ? true
+        : isAuditeeOfUnit || isAllowedBySelfAuditRule;
+      return {
+        ...asm,
+        isAssignedToMe,
+        canOpenForValidation,
+        canViewReadOnly,
+      };
+    }),
+  }));
 }
 
 export async function loadAssessmentUsageCounts(assessmentIds: string[]) {

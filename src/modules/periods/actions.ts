@@ -8,17 +8,19 @@ import {
   expandDescendantUnitIds,
   getCurrentUser,
 } from "@/lib/rbac";
+import { getStorageDriver } from "@/lib/storage";
 import { recordAuditLog } from "@/modules/audit-log";
-import {
-  getAssessmentDeleteBlockReason,
-  getPeriodDeleteBlockReason,
-} from "./delete-guard";
+import { summarizePeriodDeletionImpact } from "./delete-guard";
+import { toDateStringUtc, validateAutoCloseEndDate } from "./lifecycle";
 import { loadAssessmentUsageCounts } from "./queries";
+import { syncExpiredOpenPeriods } from "./sync";
 import {
   assessmentIdSchema,
   assignAssessmentSchema,
   createPeriodSchema,
   periodIdSchema,
+  reopenPeriodSchema,
+  updatePeriodSchema,
 } from "./schema";
 
 async function requireAdminSession() {
@@ -53,6 +55,7 @@ export async function createPeriodAction(
         startDate: new Date(`${parsed.data.startDate}T00:00:00.000Z`),
         endDate: new Date(`${parsed.data.endDate}T00:00:00.000Z`),
         status: "DRAFT",
+        autoCloseOnEndDate: parsed.data.autoCloseOnEndDate,
         createdById: admin.id,
         standards: {
           create: parsed.data.standardIds.map((standardId) => ({
@@ -68,7 +71,7 @@ export async function createPeriodAction(
       action: "PERIOD_CREATED",
       entityType: "Period",
       entityId: period.id,
-      summary: `Membuat periode '${period.name}' (${parsed.data.standardIds.length} standar ISO)`,
+      summary: `Membuat periode '${period.name}' (${parsed.data.standardIds.length} standar ISO${parsed.data.autoCloseOnEndDate ? ", tutup otomatis aktif" : ""})`,
     });
 
     return period;
@@ -98,6 +101,14 @@ export async function openPeriodAction(
   if (!period) return fail("Periode tidak ditemukan.");
   if (period.status !== "DRAFT") {
     return fail("Hanya periode berstatus Draf yang dapat dibuka.");
+  }
+
+  const endDateError = validateAutoCloseEndDate({
+    autoCloseOnEndDate: period.autoCloseOnEndDate,
+    endDate: period.endDate,
+  });
+  if (endDateError) {
+    return fail(endDateError);
   }
 
   const auditableUnits = await db.orgUnit.findMany({
@@ -234,6 +245,79 @@ export async function openPeriodAction(
   return ok(summary);
 }
 
+export async function updatePeriodAction(
+  input: unknown
+): Promise<ActionResult<{ id: string }>> {
+  const admin = await requireAdminSession();
+  if (!admin) return fail("Akses ditolak.");
+
+  const parsed = updatePeriodSchema.safeParse(input);
+  if (!parsed.success) {
+    return fail(parsed.error.issues[0]?.message ?? "Isian periode tidak valid.");
+  }
+
+  await syncExpiredOpenPeriods(parsed.data.periodId);
+
+  const existing = await db.period.findUnique({
+    where: { id: parsed.data.periodId },
+  });
+  if (!existing) return fail("Periode tidak ditemukan.");
+
+  const duplicate = await db.period.findFirst({
+    where: {
+      name: parsed.data.name,
+      id: { not: existing.id },
+    },
+    select: { id: true },
+  });
+  if (duplicate) {
+    return fail(`Nama periode '${parsed.data.name}' sudah digunakan.`);
+  }
+
+  if (existing.status === "OPEN") {
+    const endDateError = validateAutoCloseEndDate({
+      autoCloseOnEndDate: parsed.data.autoCloseOnEndDate,
+      endDate: parsed.data.endDate,
+    });
+    if (endDateError) {
+      return fail(endDateError);
+    }
+  }
+
+  await db.$transaction(async (tx) => {
+    await tx.period.update({
+      where: { id: existing.id },
+      data: {
+        name: parsed.data.name,
+        year: parsed.data.year,
+        startDate: new Date(`${parsed.data.startDate}T00:00:00.000Z`),
+        endDate: new Date(`${parsed.data.endDate}T00:00:00.000Z`),
+        autoCloseOnEndDate: parsed.data.autoCloseOnEndDate,
+      },
+    });
+
+    await recordAuditLog(tx, {
+      actorId: admin.id,
+      actorEmail: admin.email,
+      action: "PERIOD_UPDATED",
+      entityType: "Period",
+      entityId: existing.id,
+      summary: `Memperbarui periode '${parsed.data.name}' (${parsed.data.startDate} s.d. ${parsed.data.endDate}, tutup otomatis: ${parsed.data.autoCloseOnEndDate ? "aktif" : "nonaktif"})`,
+      metadata: {
+        startDate: parsed.data.startDate,
+        endDate: parsed.data.endDate,
+        autoCloseOnEndDate: parsed.data.autoCloseOnEndDate,
+      },
+    });
+  });
+
+  revalidatePath("/admin/periods");
+  revalidatePath("/dashboard");
+  revalidatePath("/review");
+  revalidatePath("/findings");
+  return ok({ id: existing.id });
+}
+
 export async function closePeriodAction(
   input: unknown
 ): Promise<ActionResult<{ id: string }>> {
@@ -242,6 +326,8 @@ export async function closePeriodAction(
 
   const parsed = periodIdSchema.safeParse(input);
   if (!parsed.success) return fail("ID periode tidak valid.");
+
+  await syncExpiredOpenPeriods(parsed.data.periodId);
 
   const period = await db.period.findUnique({
     where: { id: parsed.data.periodId },
@@ -272,6 +358,75 @@ export async function closePeriodAction(
 
   revalidatePath("/admin/periods");
   revalidatePath("/dashboard");
+  revalidatePath("/review");
+  revalidatePath("/findings");
+  return ok({ id: period.id });
+}
+
+export async function reopenPeriodAction(
+  input: unknown
+): Promise<ActionResult<{ id: string }>> {
+  const admin = await requireAdminSession();
+  if (!admin) return fail("Akses ditolak.");
+
+  const parsed = reopenPeriodSchema.safeParse(input);
+  if (!parsed.success) {
+    return fail(parsed.error.issues[0]?.message ?? "Isian buka kembali tidak valid.");
+  }
+
+  await syncExpiredOpenPeriods(parsed.data.periodId);
+
+  const period = await db.period.findUnique({
+    where: { id: parsed.data.periodId },
+  });
+  if (!period) return fail("Periode tidak ditemukan.");
+  if (period.status !== "CLOSED") {
+    return fail("Hanya periode berstatus Ditutup yang dapat dibuka kembali.");
+  }
+
+  const startDateStr = toDateStringUtc(period.startDate);
+  if (parsed.data.endDate < startDateStr) {
+    return fail("Tanggal selesai baru tidak boleh lebih awal dari tanggal mulai.");
+  }
+
+  const endDateError = validateAutoCloseEndDate({
+    autoCloseOnEndDate: period.autoCloseOnEndDate,
+    endDate: parsed.data.endDate,
+  });
+  if (endDateError) {
+    return fail(endDateError);
+  }
+
+  const previousEndDateStr = toDateStringUtc(period.endDate);
+
+  await db.$transaction(async (tx) => {
+    await tx.period.update({
+      where: { id: period.id },
+      data: {
+        status: "OPEN",
+        endDate: new Date(`${parsed.data.endDate}T00:00:00.000Z`),
+        closedAt: null,
+      },
+    });
+
+    await recordAuditLog(tx, {
+      actorId: admin.id,
+      actorEmail: admin.email,
+      action: "PERIOD_REOPENED",
+      entityType: "Period",
+      entityId: period.id,
+      summary: `Membuka kembali periode '${period.name}' (tanggal selesai: ${previousEndDateStr} menjadi ${parsed.data.endDate})`,
+      metadata: {
+        previousEndDate: previousEndDateStr,
+        newEndDate: parsed.data.endDate,
+      },
+    });
+  });
+
+  revalidatePath("/admin/periods");
+  revalidatePath("/dashboard");
+  revalidatePath("/review");
+  revalidatePath("/findings");
   return ok({ id: period.id });
 }
 
@@ -398,6 +553,37 @@ export async function assignAssessmentMetaAction(
   return ok({ id: assessment.id });
 }
 
+async function collectEvidenceStorageKeys(
+  assessmentIds: string[]
+): Promise<string[]> {
+  if (assessmentIds.length === 0) return [];
+  const rows = await db.evidence.findMany({
+    where: {
+      storageKey: { not: null },
+      OR: [
+        { answer: { assessmentQuestion: { assessmentId: { in: assessmentIds } } } },
+        {
+          finding: {
+            answer: { assessmentQuestion: { assessmentId: { in: assessmentIds } } },
+          },
+        },
+      ],
+    },
+    select: { storageKey: true },
+  });
+  return Array.from(
+    new Set(rows.map((r) => r.storageKey).filter((k): k is string => Boolean(k)))
+  );
+}
+
+async function deleteStorageObjectsSafely(keys: string[]): Promise<void> {
+  if (keys.length === 0) return;
+  const storage = getStorageDriver();
+  await Promise.all(
+    keys.map((key) => storage.deleteObject(key).catch(() => undefined))
+  );
+}
+
 export async function deleteAssessmentAction(
   input: unknown
 ): Promise<ActionResult<{ id: string }>> {
@@ -417,20 +603,22 @@ export async function deleteAssessmentAction(
   });
   if (!assessment) return fail("Assessment tidak ditemukan.");
 
-  const usageMap = await loadAssessmentUsageCounts([assessment.id]);
+  const [usageMap, storageKeys] = await Promise.all([
+    loadAssessmentUsageCounts([assessment.id]),
+    collectEvidenceStorageKeys([assessment.id]),
+  ]);
   const usage = usageMap.get(assessment.id) ?? {
     answersCount: 0,
     evidencesCount: 0,
     findingsCount: 0,
   };
 
-  const blockReason = getAssessmentDeleteBlockReason({
-    status: assessment.status,
-    ...usage,
-  });
-  if (blockReason) return fail(blockReason);
-
   await db.$transaction(async (tx) => {
+    if (usage.answersCount > 0) {
+      await tx.answer.deleteMany({
+        where: { assessmentQuestion: { assessmentId: assessment.id } },
+      });
+    }
     await tx.assessment.delete({ where: { id: assessment.id } });
     await recordAuditLog(tx, {
       actorId: admin.id,
@@ -438,11 +626,19 @@ export async function deleteAssessmentAction(
       action: "ASSESSMENT_DELETED",
       entityType: "Assessment",
       entityId: assessment.id,
-      summary: `Menghapus penugasan assessment ${assessment.standard.code} - ${assessment.orgUnit.code} pada periode '${assessment.period.name}'`,
+      summary: `Menghapus penugasan assessment ${assessment.standard.code} - ${assessment.orgUnit.code} pada periode '${assessment.period.name}' (${usage.answersCount} jawaban, ${usage.evidencesCount} evidence, ${usage.findingsCount} temuan)`,
+      metadata: {
+        answersCount: usage.answersCount,
+        evidencesCount: usage.evidencesCount,
+        findingsCount: usage.findingsCount,
+      },
     });
   });
 
+  await deleteStorageObjectsSafely(storageKeys);
+
   revalidatePath("/admin/periods");
+  revalidatePath(`/assessments/${assessment.id}`);
   revalidatePath("/review");
   revalidatePath("/dashboard");
   revalidatePath("/findings");
@@ -466,25 +662,30 @@ export async function deletePeriodAction(
   });
   if (!period) return fail("Periode tidak ditemukan.");
 
-  const usageMap = await loadAssessmentUsageCounts(
-    period.assessments.map((a) => a.id)
-  );
+  const assessmentIds = period.assessments.map((a) => a.id);
+  const [usageMap, storageKeys] = await Promise.all([
+    loadAssessmentUsageCounts(assessmentIds),
+    collectEvidenceStorageKeys(assessmentIds),
+  ]);
 
-  const blockReason = getPeriodDeleteBlockReason({
-    status: period.status,
-    assessments: period.assessments.map((a) => {
+  const impact = summarizePeriodDeletionImpact(
+    period.assessments.map((a) => {
       const usage = usageMap.get(a.id) ?? {
         answersCount: 0,
         evidencesCount: 0,
         findingsCount: 0,
       };
       return { status: a.status, ...usage };
-    }),
-  });
-  if (blockReason) return fail(blockReason);
+    })
+  );
 
   await db.$transaction(async (tx) => {
-    if (period.assessments.length > 0) {
+    if (assessmentIds.length > 0) {
+      if (impact.answersCount > 0) {
+        await tx.answer.deleteMany({
+          where: { assessmentQuestion: { assessmentId: { in: assessmentIds } } },
+        });
+      }
       await tx.assessment.deleteMany({ where: { periodId: period.id } });
     }
     await tx.period.delete({ where: { id: period.id } });
@@ -494,9 +695,17 @@ export async function deletePeriodAction(
       action: "PERIOD_DELETED",
       entityType: "Period",
       entityId: period.id,
-      summary: `Menghapus periode '${period.name}' (${period.assessments.length} assessment kosong)`,
+      summary: `Menghapus periode '${period.name}' (${impact.assessmentsCount} assessment, ${impact.answersCount} jawaban, ${impact.evidencesCount} evidence, ${impact.findingsCount} temuan)`,
+      metadata: {
+        assessmentsCount: impact.assessmentsCount,
+        answersCount: impact.answersCount,
+        evidencesCount: impact.evidencesCount,
+        findingsCount: impact.findingsCount,
+      },
     });
   });
+
+  await deleteStorageObjectsSafely(storageKeys);
 
   revalidatePath("/admin/periods");
   revalidatePath("/review");

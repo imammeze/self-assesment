@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   getAssessmentDeleteBlockReason,
+  getAssessmentDeleteWarning,
   getPeriodDeleteBlockReason,
+  getPeriodDeleteWarning,
+  summarizePeriodDeletionImpact,
 } from "./delete-guard";
 
-describe("period & assessment delete guards (Opsi A)", () => {
-  it("mengizinkan hapus assessment DRAFT yang masih kosong dan menolak bila sudah ada isian atau dikirim", () => {
+describe("period & assessment delete helpers", () => {
+  it("mengizinkan hapus assessment dalam status apa pun termasuk bila sudah ada jawaban, evidence, atau temuan", () => {
     expect(
       getAssessmentDeleteBlockReason({
         status: "DRAFT",
@@ -17,24 +20,42 @@ describe("period & assessment delete guards (Opsi A)", () => {
 
     expect(
       getAssessmentDeleteBlockReason({
-        status: "DRAFT",
-        answersCount: 1,
-        evidencesCount: 0,
-        findingsCount: 0,
+        status: "SUBMITTED",
+        answersCount: 12,
+        evidencesCount: 8,
+        findingsCount: 3,
       })
-    ).toMatch(/jawaban, evidence, atau temuan/i);
+    ).toBeNull();
 
     expect(
       getAssessmentDeleteBlockReason({
-        status: "SUBMITTED",
+        status: "COMPLETED",
+        answersCount: 25,
+        evidencesCount: 20,
+        findingsCount: 5,
+      })
+    ).toBeNull();
+
+    expect(
+      getAssessmentDeleteWarning({
+        status: "DRAFT",
         answersCount: 0,
         evidencesCount: 0,
         findingsCount: 0,
       })
-    ).toMatch(/dikirim atau ditinjau/i);
+    ).toBeNull();
+
+    expect(
+      getAssessmentDeleteWarning({
+        status: "SUBMITTED",
+        answersCount: 12,
+        evidencesCount: 8,
+        findingsCount: 3,
+      })
+    ).toMatch(/12 jawaban, 8 evidence, dan 3 temuan/);
   });
 
-  it("mengizinkan hapus periode Draf atau periode tanpa jawaban/temuan dan menolak bila sudah ada aktivitas", () => {
+  it("mengizinkan hapus periode Draf, Dibuka, maupun Ditutup beserta dampak jumlah datanya", () => {
     expect(
       getPeriodDeleteBlockReason({
         status: "DRAFT",
@@ -42,46 +63,54 @@ describe("period & assessment delete guards (Opsi A)", () => {
       })
     ).toBeNull();
 
+    const populatedAssessments = [
+      {
+        status: "IN_REVIEW" as const,
+        answersCount: 10,
+        evidencesCount: 6,
+        findingsCount: 2,
+      },
+      {
+        status: "COMPLETED" as const,
+        answersCount: 5,
+        evidencesCount: 4,
+        findingsCount: 1,
+      },
+    ];
+
     expect(
       getPeriodDeleteBlockReason({
         status: "OPEN",
-        assessments: [
-          {
-            status: "DRAFT",
-            answersCount: 0,
-            evidencesCount: 0,
-            findingsCount: 0,
-          },
-        ],
+        assessments: populatedAssessments,
       })
     ).toBeNull();
 
     expect(
       getPeriodDeleteBlockReason({
-        status: "OPEN",
-        assessments: [
-          {
-            status: "DRAFT",
-            answersCount: 2,
-            evidencesCount: 1,
-            findingsCount: 0,
-          },
-        ],
+        status: "CLOSED",
+        assessments: populatedAssessments,
       })
-    ).toMatch(/Tutup periode/i);
+    ).toBeNull();
+
+    expect(summarizePeriodDeletionImpact(populatedAssessments)).toEqual({
+      assessmentsCount: 2,
+      answersCount: 15,
+      evidencesCount: 10,
+      findingsCount: 3,
+    });
 
     expect(
-      getPeriodDeleteBlockReason({
-        status: "CLOSED",
-        assessments: [
-          {
-            status: "COMPLETED",
-            answersCount: 0,
-            evidencesCount: 0,
-            findingsCount: 0,
-          },
-        ],
+      getPeriodDeleteWarning({
+        status: "DRAFT",
+        assessments: [],
       })
-    ).toMatch(/Tutup periode/i);
+    ).toBeNull();
+
+    expect(
+      getPeriodDeleteWarning({
+        status: "OPEN",
+        assessments: populatedAssessments,
+      })
+    ).toMatch(/2 sesi assessment, 15 jawaban, 10 evidence, dan 3 temuan/);
   });
 });
