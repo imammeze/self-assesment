@@ -5,6 +5,7 @@ import {
   type SessionUser,
 } from "@/lib/rbac";
 import { resolveOrgUnitPathNames } from "@/modules/organization";
+import { syncExpiredOpenPeriods } from "@/modules/periods";
 import { calculateStandardScores } from "@/modules/scoring";
 import { sortAssessmentQuestions } from "./clause-sort";
 import { evaluateAuditeeQuestionCompletion } from "./completion";
@@ -132,6 +133,8 @@ export async function getAssessmentDetailForUser(
   user: SessionUser,
   assessmentId: string
 ): Promise<AssessmentDetailView | null> {
+  await syncExpiredOpenPeriods();
+
   const row = await db.assessment.findUnique({
     where: { id: assessmentId },
     include: {
@@ -307,7 +310,7 @@ export async function getAssessmentDetailForUser(
               originalName: ev.originalName,
               mimeType: ev.mimeType,
               sizeBytes: ev.sizeBytes,
-              url: ev.url,
+              url: access.canDownloadEvidence ? ev.url : null,
               description: ev.description,
               isRejected: ev.isRejected,
               rejectionNote: ev.rejectionNote,
@@ -353,6 +356,8 @@ export async function getAssessmentDetailForUser(
 }
 
 export async function listAuditorReviewQueue(user: SessionUser) {
+  await syncExpiredOpenPeriods();
+
   const where = user.isAdmin
     ? {
         status: {

@@ -3,6 +3,7 @@ import {
   evaluateAssessmentAccess,
   type SessionUser,
 } from "@/lib/rbac";
+import { syncExpiredOpenPeriods } from "@/modules/periods";
 import type {
   FindingFollowUpStatusKey,
   FindingStatusKey,
@@ -21,6 +22,8 @@ export async function listFindingsForUser(
   user: SessionUser,
   filter: FindingsFilter
 ) {
+  await syncExpiredOpenPeriods();
+
   const page = Math.max(1, filter.page ?? 1);
   const pageSize = Math.min(100, Math.max(10, filter.pageSize ?? 25));
   const todayUtc = new Date();

@@ -13,6 +13,7 @@ import {
 } from "@/lib/rbac";
 import { getStorageDriver } from "@/lib/storage";
 import { recordAuditLog } from "@/modules/audit-log";
+import { syncExpiredOpenPeriods } from "@/modules/periods";
 import { detectAllowedEvidenceType } from "./magic-bytes";
 
 const linkEvidenceSchema = z.object({
@@ -77,6 +78,8 @@ function buildStorageKey(extension: string): string {
 }
 
 async function resolveQuestionAccess(assessmentQuestionId: string) {
+  await syncExpiredOpenPeriods();
+
   const question = await db.assessmentQuestion.findUnique({
     where: { id: assessmentQuestionId },
     include: {
@@ -269,6 +272,8 @@ export async function deleteEvidenceAction(
   const parsed = deleteEvidenceSchema.safeParse(input);
   if (!parsed.success) return fail("ID evidence tidak valid.");
 
+  await syncExpiredOpenPeriods();
+
   const evidence = await db.evidence.findUnique({
     where: { id: parsed.data.evidenceId },
     include: {
@@ -376,6 +381,8 @@ export async function rejectEvidenceAction(
   ) {
     return fail("Catatan alasan wajib diisi saat menolak evidence.");
   }
+
+  await syncExpiredOpenPeriods();
 
   const evidence = await db.evidence.findUnique({
     where: { id: parsed.data.evidenceId },

@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import toast from "react-hot-toast";
 import {
   useEffect,
   useMemo,
@@ -203,11 +204,7 @@ export function AssessmentWorkpaper({
     activeLink?.scrollIntoView({ block: "nearest", behavior: "auto" });
   }, [activeQuestionId]);
 
-  function handleSelectClause(
-    event: MouseEvent<HTMLAnchorElement>,
-    questionId: string
-  ) {
-    event.preventDefault();
+  function scrollToQuestion(questionId: string) {
     setNavOpenMobile(false);
     setActiveQuestionId(questionId);
     setHighlightedQuestionId(questionId);
@@ -238,6 +235,14 @@ export function AssessmentWorkpaper({
       });
     }
     window.history.replaceState(null, "", `#q-${questionId}`);
+  }
+
+  function handleSelectClause(
+    event: MouseEvent<HTMLAnchorElement>,
+    questionId: string
+  ) {
+    event.preventDefault();
+    scrollToQuestion(questionId);
   }
   const groupedCategories: Array<{
     categoryCode: string;
@@ -276,8 +281,67 @@ export function AssessmentWorkpaper({
         const missing =
           "missingClauses" in res ? res.missingClauses : undefined;
         setBanner({ tone: "err", text: res.error, missingClauses: missing });
+
+        const firstIncomplete = orderedQuestions.find(
+          (q) => !getQuestionCompletionLabel(q).complete
+        );
+
+        toast.custom(
+          (t) => (
+            <div
+              role="alert"
+              className="w-full max-w-md rounded-panel border border-danger bg-surface p-4 shadow-lg"
+            >
+              <div className="flex items-start gap-3">
+                <span className="mt-0.5 shrink-0 text-danger">
+                  <AlertIcon size={18} />
+                </span>
+                <div className="min-w-0 flex-1 space-y-2">
+                  <p className="text-[14px] font-semibold text-ink">
+                    Belum dapat dikirim ke auditor
+                  </p>
+                  <p className="text-[13px] leading-snug text-ink-soft">
+                    {missing && missing.length > 0
+                      ? `Masih ada ${missing.length} butir yang belum lengkap (seperti ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? ", dan lainnya" : ""}). Lengkapi jawaban, status temuan awal, dan minimal 1 evidence sebelum mengirim.`
+                      : res.error}
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {firstIncomplete ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          toast.dismiss(t.id);
+                          scrollToQuestion(firstIncomplete.id);
+                        }}
+                        className="inline-flex items-center rounded-button bg-navy-deep px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-accent cursor-pointer"
+                      >
+                        Buka butir belum lengkap
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => toast.dismiss(t.id)}
+                      className="inline-flex items-center rounded-button border border-line bg-surface px-3.5 py-1.5 text-[12px] font-semibold text-ink hover:bg-paper hover:border-line-strong cursor-pointer"
+                    >
+                      Tutup
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ),
+          {
+            id: "assessment-submit-validation",
+            duration: 8000,
+          }
+        );
         return;
       }
+
+      toast.dismiss("assessment-submit-validation");
+      toast.success(
+        "Assessment berhasil dikirim ke auditor. Jawaban dan evidence kini terkunci."
+      );
       setBanner({
         tone: "ok",
         text: "Assessment berhasil dikirim ke auditor. Jawaban dan evidence kini terkunci selama proses tinjauan.",
@@ -294,8 +358,10 @@ export function AssessmentWorkpaper({
       });
       if (!res.ok) {
         setBanner({ tone: "err", text: res.error });
+        toast.error(res.error);
         return;
       }
+      toast.success("Assessment dikembalikan ke Auditee dengan status Perlu Revisi.");
       setBanner({
         tone: "ok",
         text: "Assessment dikembalikan ke Auditee dengan status Perlu Revisi.",
@@ -312,8 +378,10 @@ export function AssessmentWorkpaper({
       });
       if (!res.ok) {
         setBanner({ tone: "err", text: res.error });
+        toast.error(res.error);
         return;
       }
+      toast.success("Tinjauan selesai. Nilai tervalidasi auditor menjadi skor resmi.");
       setBanner({
         tone: "ok",
         text: "Tinjauan selesai. Nilai tervalidasi auditor kini menjadi skor resmi assessment.",
@@ -340,6 +408,9 @@ export function AssessmentWorkpaper({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {detail.period.status === "CLOSED" ? (
+            <NeutralMark>Periode Ditutup</NeutralMark>
+          ) : null}
           <NeutralMark emphasized={detail.status === "COMPLETED"}>
             {detail.status === "SUBMITTED" || detail.status === "COMPLETED" ? (
               <LockIcon size={13} />
@@ -359,7 +430,7 @@ export function AssessmentWorkpaper({
 
           <a
             href={`/api/reports/assessment/${detail.id}`}
-            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-control border border-line-strong bg-surface px-3 py-1 text-[13px] font-semibold text-ink hover:bg-paper"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-button border border-line bg-surface px-4 py-1.5 text-[13px] font-semibold text-ink hover:bg-paper hover:border-line-strong"
           >
             <DownloadIcon size={14} />
             Unduh Excel
@@ -379,7 +450,13 @@ export function AssessmentWorkpaper({
 
       <DocumentHeaderBlock
         items={[
-          { label: "Periode", value: detail.period.name },
+          {
+            label: "Periode",
+            value:
+              detail.period.status === "CLOSED"
+                ? `${detail.period.name} (Ditutup)`
+                : detail.period.name,
+          },
           { label: "Standar", value: `${detail.standard.code} (${detail.standard.version})` },
           ...(detail.department.type === "DEPARTMENT"
             ? [
@@ -429,6 +506,19 @@ export function AssessmentWorkpaper({
         ]}
       />
 
+      {!isAuditeeEditable &&
+      !isAuditorReviewing &&
+      !detail.access.canDownloadEvidence ? (
+        <div
+          role="status"
+          className="rounded-control border border-line-strong bg-paper px-4 py-2.5 text-[13px] text-ink"
+        >
+          <strong>Mode lihat saja (di luar penugasan):</strong> Anda dapat melihat
+          jawaban, catatan tinjauan, status temuan, serta skor kepatuhan unit ini,
+          namun tidak dapat memvalidasi atau mengunduh berkas evidence.
+        </div>
+      ) : null}
+
       {banner ? (
         <div
           role={banner.tone === "err" ? "alert" : "status"}
@@ -441,9 +531,15 @@ export function AssessmentWorkpaper({
           <p className="font-semibold">{banner.text}</p>
           {banner.missingClauses && banner.missingClauses.length > 0 ? (
             <ul className="mt-2 list-disc pl-5 text-[13px] space-y-0.5 text-ink">
-              {banner.missingClauses.map((item, idx) => (
+              {banner.missingClauses.slice(0, 5).map((item, idx) => (
                 <li key={idx}>{item}</li>
               ))}
+              {banner.missingClauses.length > 5 ? (
+                <li className="text-ink-soft">
+                  dan {banner.missingClauses.length - 5} butir lainnya yang
+                  ditandai belum lengkap di Daftar Klausul.
+                </li>
+              ) : null}
             </ul>
           ) : null}
         </div>
@@ -571,6 +667,7 @@ export function AssessmentWorkpaper({
                       isHighlighted={highlightedQuestionId === q.id}
                       canAnswer={isAuditeeEditable}
                       canReview={isAuditorReviewing}
+                      canDownloadEvidence={detail.access.canDownloadEvidence}
                       canSeeOptionScores={detail.access.canSeeOptionScores}
                       findingCriteria={findingCriteria}
                       onMutated={() => router.refresh()}
@@ -658,6 +755,7 @@ function QuestionWorkpaperRow({
   isHighlighted,
   canAnswer,
   canReview,
+  canDownloadEvidence,
   canSeeOptionScores,
   findingCriteria,
   onMutated,
@@ -666,6 +764,7 @@ function QuestionWorkpaperRow({
   isHighlighted: boolean;
   canAnswer: boolean;
   canReview: boolean;
+  canDownloadEvidence: boolean;
   canSeeOptionScores: boolean;
   findingCriteria: FindingCriterionRef[];
   onMutated: () => void;
@@ -1183,6 +1282,7 @@ function QuestionWorkpaperRow({
               evidenceGuidance={question.evidenceGuidance}
               canAnswer={canAnswer}
               canReview={false}
+              canDownloadEvidence={canDownloadEvidence}
               isSaving={isSaving}
               showFileForm={showFileForm}
               setShowFileForm={setShowFileForm}
@@ -1210,6 +1310,7 @@ function QuestionWorkpaperRow({
               evidenceGuidance={question.evidenceGuidance}
               canAnswer={false}
               canReview={true}
+              canDownloadEvidence={canDownloadEvidence}
               isSaving={isSaving}
               showFileForm={false}
               setShowFileForm={() => undefined}
@@ -1428,6 +1529,7 @@ function EvidenceSection({
   evidenceGuidance,
   canAnswer,
   canReview,
+  canDownloadEvidence,
   isSaving,
   showFileForm,
   setShowFileForm,
@@ -1449,6 +1551,7 @@ function EvidenceSection({
   evidenceGuidance: string | null;
   canAnswer: boolean;
   canReview: boolean;
+  canDownloadEvidence: boolean;
   isSaving: boolean;
   showFileForm: boolean;
   setShowFileForm: (v: boolean) => void;
@@ -1597,42 +1700,58 @@ function EvidenceSection({
                       <span className="font-semibold text-ink break-all">
                         {ev.originalName}
                       </span>
-                    ) : (
+                    ) : canDownloadEvidence && ev.url ? (
                       <a
-                        href={ev.url ?? "#"}
+                        href={ev.url}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="font-semibold text-accent underline break-all"
                       >
                         {ev.description || ev.url}
                       </a>
+                    ) : (
+                      <span className="font-semibold text-ink break-all">
+                        {ev.description || "Tautan evidence eksternal"}
+                      </span>
                     )}
                     <span className="block text-[12px] text-ink-soft">
                       {ev.type === "FILE"
                         ? `${formatBytes(ev.sizeBytes)}${ev.description ? ` | ${ev.description}` : ""}`
-                        : extractHost(ev.url)}
+                        : canDownloadEvidence
+                          ? extractHost(ev.url)
+                          : "Tautan eksternal"}
                     </span>
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   {ev.type === "FILE" ? (
-                    <>
-                      <a
-                        href={`/api/evidence/${ev.id}?preview=1`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="rounded-control border border-line-strong bg-surface px-2 py-1 text-[12px] font-semibold text-accent hover:bg-paper"
-                      >
-                        Buka
-                      </a>
-                      <a
-                        href={`/api/evidence/${ev.id}`}
-                        className="rounded-control border border-line-strong bg-surface px-2 py-1 text-[12px] font-semibold text-ink hover:bg-paper"
-                      >
-                        Unduh
-                      </a>
-                    </>
+                    canDownloadEvidence ? (
+                      <>
+                        <a
+                          href={`/api/evidence/${ev.id}?preview=1`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[34px] items-center rounded-button border border-line bg-surface px-3.5 py-1 text-[12px] font-semibold text-accent hover:bg-paper hover:border-line-strong"
+                        >
+                          Buka
+                        </a>
+                        <a
+                          href={`/api/evidence/${ev.id}`}
+                          className="inline-flex min-h-[34px] items-center rounded-button border border-line bg-surface px-3.5 py-1 text-[12px] font-semibold text-ink hover:bg-paper hover:border-line-strong"
+                        >
+                          Unduh
+                        </a>
+                      </>
+                    ) : (
+                      <span className="text-[12px] text-ink-soft">
+                        Unduhan dibatasi
+                      </span>
+                    )
+                  ) : !canDownloadEvidence ? (
+                    <span className="text-[12px] text-ink-soft">
+                      Tautan dibatasi
+                    </span>
                   ) : null}
 
                   {canAnswer ? (

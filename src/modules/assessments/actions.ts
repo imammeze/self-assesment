@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { fail, ok, type ActionResult } from "@/lib/action-result";
 import { evaluateAssessmentAccess, getCurrentUser } from "@/lib/rbac";
 import { recordAuditLog } from "@/modules/audit-log";
+import { syncExpiredOpenPeriods } from "@/modules/periods";
 import { sortAssessmentQuestions } from "./clause-sort";
 import { evaluateAuditeeQuestionCompletion } from "./completion";
 import {
@@ -31,6 +32,8 @@ export async function saveAnswerAction(
   if (!parsed.success) {
     return fail(parsed.error.issues[0]?.message ?? "Isian jawaban tidak valid.");
   }
+
+  await syncExpiredOpenPeriods();
 
   const question = await db.assessmentQuestion.findUnique({
     where: { id: parsed.data.assessmentQuestionId },
@@ -127,6 +130,8 @@ export async function submitAssessmentAction(
 
   const parsed = submitAssessmentSchema.safeParse(input);
   if (!parsed.success) return fail("ID assessment tidak valid.");
+
+  await syncExpiredOpenPeriods();
 
   const assessment = await db.assessment.findUnique({
     where: { id: parsed.data.assessmentId },
@@ -231,6 +236,8 @@ export async function reviewAnswerAction(
   }
 
   const data = parsed.data;
+  await syncExpiredOpenPeriods();
+
   const question = await db.assessmentQuestion.findUnique({
     where: { id: data.assessmentQuestionId },
     include: {
@@ -427,6 +434,8 @@ export async function requestAssessmentRevisionAction(
   const parsed = assessmentDecisionSchema.safeParse(input);
   if (!parsed.success) return fail("Input tidak valid.");
 
+  await syncExpiredOpenPeriods();
+
   const assessment = await db.assessment.findUnique({
     where: { id: parsed.data.assessmentId },
     include: {
@@ -478,6 +487,8 @@ export async function completeAssessmentReviewAction(
 
   const parsed = assessmentDecisionSchema.safeParse(input);
   if (!parsed.success) return fail("Input tidak valid.");
+
+  await syncExpiredOpenPeriods();
 
   const assessment = await db.assessment.findUnique({
     where: { id: parsed.data.assessmentId },
