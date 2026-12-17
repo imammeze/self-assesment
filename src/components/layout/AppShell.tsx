@@ -6,6 +6,9 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { APP_NAME, ROLE_LABELS, type ActiveRoleKey } from "@/lib/labels";
 import { logoutAction, switchActiveRoleAction } from "@/modules/auth";
+import { Button } from "@/components/ui/Button";
+import { Dialog } from "@/components/ui/Dialog";
+import { ScrollToTopButton } from "@/components/ui/ScrollToTopButton";
 import { ChevronDownIcon, CloseIcon, MenuIcon } from "@/components/ui/icons";
 
 export interface AppShellUser {
@@ -58,10 +61,18 @@ const ADMIN_SIDEBAR_GROUPS: NavGroup[] = [
   },
 ];
 
-const AUDITOR_TOP_ITEMS: NavItem[] = [
-  { href: "/dashboard", label: "Dashboard" },
-  { href: "/review", label: "Antrean Tinjauan" },
-  { href: "/findings", label: "Temuan" },
+const AUDITOR_SIDEBAR_GROUPS: NavGroup[] = [
+  {
+    title: "Pemantauan",
+    items: [
+      { href: "/dashboard", label: "Dashboard" },
+      { href: "/findings", label: "Temuan" },
+    ],
+  },
+  {
+    title: "Pelaksanaan Audit",
+    items: [{ href: "/review", label: "Pelaksanaan Audit" }],
+  },
 ];
 
 const AUDITEE_TOP_ITEMS: NavItem[] = [
@@ -87,6 +98,7 @@ export function AppShell({
   const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [logoutDialogOpen, setLogoutDialogOpen] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -117,12 +129,12 @@ export function AppShell({
   }, [accountMenuOpen]);
 
   const isAdminView = user.activeRole === "ADMIN";
-  const topNavItems =
-    user.activeRole === "AUDITOR"
-      ? AUDITOR_TOP_ITEMS
-      : user.activeRole === "AUDITEE"
-        ? AUDITEE_TOP_ITEMS
-        : [];
+  const usesSidebar =
+    user.activeRole === "ADMIN" || user.activeRole === "AUDITOR";
+  const sidebarGroups = isAdminView
+    ? ADMIN_SIDEBAR_GROUPS
+    : AUDITOR_SIDEBAR_GROUPS;
+  const topNavItems = usesSidebar ? [] : AUDITEE_TOP_ITEMS;
 
   function handleRoleChange(nextRole: ActiveRoleKey) {
     startTransition(async () => {
@@ -132,6 +144,12 @@ export function AppShell({
         router.push("/dashboard");
         router.refresh();
       }
+    });
+  }
+
+  function handleConfirmLogout() {
+    startTransition(async () => {
+      await logoutAction();
     });
   }
 
@@ -174,7 +192,7 @@ export function AppShell({
               </span>
             </Link>
 
-            {!isAdminView ? (
+            {!usesSidebar ? (
               <nav
                 aria-label="Navigasi utama"
                 className="hidden lg:flex items-center gap-1 ml-4"
@@ -212,7 +230,7 @@ export function AppShell({
                   onChange={(e) =>
                     handleRoleChange(e.target.value as ActiveRoleKey)
                   }
-                  className="rounded-control border border-line-strong bg-surface px-2 py-1 text-[13px] font-semibold text-ink focus:border-accent"
+                  className="rounded-input border border-line bg-surface px-3 py-1 text-[13px] font-semibold text-ink focus:border-accent focus:outline-none"
                 >
                   {user.availableRoles.map((role) => (
                     <option key={role} value={role}>
@@ -234,7 +252,7 @@ export function AppShell({
                 aria-expanded={accountMenuOpen}
                 aria-label={`Menu akun ${user.name}`}
                 onClick={() => setAccountMenuOpen((prev) => !prev)}
-                className="inline-flex min-h-[36px] items-center gap-2 rounded-control border border-line-strong bg-surface px-2.5 py-1 text-left text-[13px] font-semibold text-ink hover:bg-paper transition-colors duration-100 cursor-pointer"
+                className="inline-flex min-h-[36px] items-center gap-2 rounded-button border border-line bg-surface px-3.5 py-1 text-left text-[13px] font-semibold text-ink hover:bg-paper hover:border-line-strong transition-colors duration-100 cursor-pointer"
               >
                 <span className="max-w-[130px] sm:max-w-[190px] truncate">
                   {user.name}
@@ -265,23 +283,27 @@ export function AppShell({
                     </p>
                   </div>
                   <div className="p-1.5 space-y-0.5">
-                    <Link
-                      href="/account/password"
-                      role="menuitem"
-                      onClick={() => setAccountMenuOpen(false)}
-                      className="block rounded-control px-2.5 py-2 text-[13px] font-semibold text-ink hover:bg-paper"
-                    >
-                      Ubah kata sandi
-                    </Link>
-                    <form action={logoutAction}>
-                      <button
-                        type="submit"
+                    {isAdminView ? (
+                      <Link
+                        href="/account/password"
                         role="menuitem"
-                        className="block w-full rounded-control px-2.5 py-2 text-left text-[13px] font-semibold text-danger hover:bg-status-major-bg/50 cursor-pointer"
+                        onClick={() => setAccountMenuOpen(false)}
+                        className="block rounded-control px-2.5 py-2 text-[13px] font-semibold text-ink hover:bg-paper"
                       >
-                        Keluar
-                      </button>
-                    </form>
+                        Ubah kata sandi
+                      </Link>
+                    ) : null}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setLogoutDialogOpen(true);
+                      }}
+                      className="block w-full rounded-control px-2.5 py-2 text-left text-[13px] font-semibold text-danger hover:bg-status-major-bg/50 cursor-pointer"
+                    >
+                      Keluar
+                    </button>
                   </div>
                 </div>
               ) : null}
@@ -290,7 +312,9 @@ export function AppShell({
         </div>
       </header>
 
-      {user.mustChangePassword && pathname !== "/account/password" ? (
+      {isAdminView &&
+      user.mustChangePassword &&
+      pathname !== "/account/password" ? (
         <div className="border-b border-status-minor-fg/30 bg-status-minor-bg px-4 py-2 text-[13px] text-status-minor-fg">
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <span>
@@ -321,7 +345,7 @@ export function AppShell({
                 onChange={(e) =>
                   handleRoleChange(e.target.value as ActiveRoleKey)
                 }
-                className="rounded-control border border-line-strong bg-surface px-2 py-1.5 text-[14px] font-semibold text-ink"
+                className="rounded-input border border-line bg-surface px-3 py-1.5 text-[14px] font-semibold text-ink focus:border-accent focus:outline-none"
               >
                 {user.availableRoles.map((role) => (
                   <option key={role} value={role}>
@@ -332,8 +356,8 @@ export function AppShell({
             ) : null}
           </div>
           <nav aria-label="Navigasi seluler" className="flex flex-col gap-3">
-            {isAdminView
-              ? ADMIN_SIDEBAR_GROUPS.map((group, idx) => (
+            {usesSidebar
+              ? sidebarGroups.map((group, idx) => (
                   <div
                     key={group.title}
                     className={idx > 0 ? "border-t border-line pt-2.5" : ""}
@@ -383,25 +407,30 @@ export function AppShell({
                     </Link>
                   );
                 })}
-            <Link
-              href="/account/password"
-              onClick={() => setMobileMenuOpen(false)}
-              className="border-t border-line pt-2.5 rounded-control px-3 py-2 text-[15px] text-ink-soft hover:bg-paper hover:text-ink"
-            >
-              Ubah Kata Sandi
-            </Link>
+            {isAdminView ? (
+              <Link
+                href="/account/password"
+                onClick={() => setMobileMenuOpen(false)}
+                className="border-t border-line pt-2.5 rounded-control px-3 py-2 text-[15px] text-ink-soft hover:bg-paper hover:text-ink"
+              >
+                Ubah Kata Sandi
+              </Link>
+            ) : null}
           </nav>
         </div>
       ) : null}
 
       <div className="flex w-full flex-1">
-        {isAdminView ? (
+        {usesSidebar ? (
           <aside
-            aria-label="Menu Admin"
+            aria-label={isAdminView ? "Menu Admin" : "Menu Auditor"}
             className="hidden lg:block w-60 shrink-0 border-r border-line bg-surface px-3 py-5 sticky top-14 self-start h-[calc(100vh-3.5rem)] overflow-y-auto"
           >
-            <nav aria-label="Navigasi Admin" className="space-y-4">
-              {ADMIN_SIDEBAR_GROUPS.map((group, idx) => (
+            <nav
+              aria-label={isAdminView ? "Navigasi Admin" : "Navigasi Auditor"}
+              className="space-y-4"
+            >
+              {sidebarGroups.map((group, idx) => (
                 <div
                   key={group.title}
                   className={idx > 0 ? "border-t border-line pt-3" : ""}
@@ -439,11 +468,48 @@ export function AppShell({
           id="konten-utama"
           className="min-w-0 flex-1 px-6 py-5 sm:px-8 lg:px-10"
         >
-          <div className={isAdminView ? "mx-auto w-full max-w-[1240px]" : ""}>
+          <div className={usesSidebar ? "mx-auto w-full max-w-[1240px]" : ""}>
             {children}
           </div>
         </main>
       </div>
+
+      <Dialog
+        open={logoutDialogOpen}
+        onOpenChange={(open) => {
+          if (!isPending) setLogoutDialogOpen(open);
+        }}
+        title="Konfirmasi Keluar"
+        description="Pastikan perubahan yang belum disimpan sudah disimpan sebelum keluar."
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-4">
+          <p className="text-[14px] text-ink">
+            Apakah Anda yakin ingin keluar dari akun{" "}
+            <strong className="text-ink">{user.name}</strong> ({user.email})?
+          </p>
+          <div className="flex justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={isPending}
+              onClick={() => setLogoutDialogOpen(false)}
+            >
+              Batal
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              disabled={isPending}
+              onClick={handleConfirmLogout}
+            >
+              {isPending ? "Keluar..." : "Ya, keluar"}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      <ScrollToTopButton />
     </div>
   );
 }

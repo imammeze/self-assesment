@@ -51,7 +51,13 @@ export function Field({
 }
 
 const CONTROL_BASE =
-  "block w-full rounded-control border bg-surface px-3 py-2 text-[16px] md:text-[15px] text-ink placeholder:text-ink-soft/70 transition-colors duration-100 focus:border-accent focus:outline-none disabled:bg-paper disabled:text-ink-soft";
+  "block w-full rounded-input border bg-surface px-4 py-2.5 text-[16px] md:text-[15px] text-ink placeholder:text-ink-soft/75 shadow-[0_1px_2px_rgba(15,29,51,0.03)] transition-[border-color,box-shadow,background-color] duration-100 focus:outline-none disabled:bg-paper disabled:text-ink-soft";
+
+function controlBorderClass(hasError: boolean): string {
+  return hasError
+    ? "border-danger focus:border-danger focus:ring-2 focus:ring-danger/15"
+    : "border-line focus:border-accent focus:ring-2 focus:ring-accent/15";
+}
 
 export const Input = forwardRef<
   HTMLInputElement,
@@ -63,8 +69,8 @@ export const Input = forwardRef<
       aria-invalid={hasError || undefined}
       className={[
         CONTROL_BASE,
-        "min-h-[44px] md:min-h-[38px]",
-        hasError ? "border-danger" : "border-line-strong",
+        "min-h-[46px] md:min-h-[42px]",
+        controlBorderClass(hasError),
         className,
       ]
         .filter(Boolean)
@@ -84,8 +90,8 @@ export const Textarea = forwardRef<
       aria-invalid={hasError || undefined}
       className={[
         CONTROL_BASE,
-        "min-h-[88px] resize-y",
-        hasError ? "border-danger" : "border-line-strong",
+        "min-h-[96px] resize-y",
+        controlBorderClass(hasError),
         className,
       ]
         .filter(Boolean)
@@ -105,8 +111,8 @@ export const Select = forwardRef<
       aria-invalid={hasError || undefined}
       className={[
         CONTROL_BASE,
-        "min-h-[44px] md:min-h-[38px]",
-        hasError ? "border-danger" : "border-line-strong",
+        "min-h-[46px] md:min-h-[42px]",
+        controlBorderClass(hasError),
         className,
       ]
         .filter(Boolean)

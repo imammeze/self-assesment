@@ -115,7 +115,7 @@ export function AdminLiveChartsSection({
             type="button"
             onClick={() => void fetchLatestCharts()}
             disabled={isRefreshing}
-            className="inline-flex min-h-[30px] items-center rounded-control border border-line-strong bg-surface px-2.5 py-1 text-[12px] font-semibold text-ink hover:bg-paper disabled:opacity-60"
+            className="inline-flex min-h-[32px] items-center rounded-button border border-line bg-surface px-3.5 py-1 text-[12px] font-semibold text-ink hover:bg-paper hover:border-line-strong disabled:opacity-60 cursor-pointer"
           >
             {isRefreshing ? "Memperbarui..." : "Perbarui grafik"}
           </button>

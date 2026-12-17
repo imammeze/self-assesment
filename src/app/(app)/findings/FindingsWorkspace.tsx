@@ -294,7 +294,7 @@ export function FindingsWorkspace({
                     </Button>
                     <Link
                       href={`/assessments/${f.assessmentId}`}
-                      className="inline-flex min-h-[30px] items-center rounded-control border border-line-strong bg-surface px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-paper"
+                      className="inline-flex min-h-[34px] items-center rounded-button border border-line bg-surface px-4 py-1 text-[12px] font-semibold text-accent hover:bg-paper hover:border-line-strong"
                     >
                       Lembar
                     </Link>

@@ -46,7 +46,7 @@ export function SetupPasswordForm({ token }: { token: string }) {
         </div>
         <Link
           href="/login"
-          className="inline-flex w-full min-h-[40px] items-center justify-center rounded-control bg-accent px-4 py-2 text-[15px] font-semibold text-white hover:bg-accent-strong"
+          className="inline-flex w-full min-h-[40px] items-center justify-center rounded-button bg-navy-deep px-5 py-2 text-[15px] font-semibold text-white hover:bg-accent"
         >
           Buka halaman masuk
         </Link>

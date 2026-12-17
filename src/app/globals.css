@@ -33,6 +33,8 @@
 
   --radius-control: var(--radius-control);
   --radius-panel: var(--radius-panel);
+  --radius-input: var(--radius-input);
+  --radius-button: var(--radius-button);
 
   --font-sans: var(--font-sans), system-ui, sans-serif;
   --font-serif: var(--font-serif), Georgia, serif;

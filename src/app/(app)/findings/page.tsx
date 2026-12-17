@@ -77,7 +77,7 @@ export default async function FindingsPage({ searchParams }: PageProps) {
             id="ff-std"
             name="standardId"
             defaultValue={params.standardId ?? ""}
-            className="block w-full min-h-[38px] rounded-control border border-line-strong bg-surface px-2.5 text-[14px]"
+            className="block w-full min-h-[42px] rounded-input border border-line bg-surface px-3.5 py-2 text-[14px] text-ink shadow-[0_1px_2px_rgba(15,29,51,0.03)] focus:border-accent focus:ring-2 focus:ring-accent/15 focus:outline-none"
           >
             <option value="">Semua standar</option>
             {data.standards.map((s) => (
@@ -99,7 +99,7 @@ export default async function FindingsPage({ searchParams }: PageProps) {
             id="ff-status"
             name="statusCode"
             defaultValue={statusCode ?? ""}
-            className="block w-full min-h-[38px] rounded-control border border-line-strong bg-surface px-2.5 text-[14px]"
+            className="block w-full min-h-[42px] rounded-input border border-line bg-surface px-3.5 py-2 text-[14px] text-ink shadow-[0_1px_2px_rgba(15,29,51,0.03)] focus:border-accent focus:ring-2 focus:ring-accent/15 focus:outline-none"
           >
             <option value="">Semua status</option>
             {Object.entries(FINDING_STATUS_LABELS).map(([k, v]) => (
@@ -121,7 +121,7 @@ export default async function FindingsPage({ searchParams }: PageProps) {
             id="ff-follow"
             name="followUpStatus"
             defaultValue={followUpStatus ?? ""}
-            className="block w-full min-h-[38px] rounded-control border border-line-strong bg-surface px-2.5 text-[14px]"
+            className="block w-full min-h-[42px] rounded-input border border-line bg-surface px-3.5 py-2 text-[14px] text-ink shadow-[0_1px_2px_rgba(15,29,51,0.03)] focus:border-accent focus:ring-2 focus:ring-accent/15 focus:outline-none"
           >
             <option value="">Semua tahap</option>
             {Object.entries(FINDING_FOLLOW_UP_LABELS).map(([k, v]) => (
@@ -132,7 +132,7 @@ export default async function FindingsPage({ searchParams }: PageProps) {
           </select>
         </div>
 
-        <label className="inline-flex min-h-[38px] items-center gap-2 text-[14px] text-ink">
+        <label className="inline-flex min-h-[40px] items-center gap-2 text-[14px] text-ink">
           <input
             type="checkbox"
             name="overdueOnly"
@@ -146,14 +146,14 @@ export default async function FindingsPage({ searchParams }: PageProps) {
         <div className="flex gap-2">
           <button
             type="submit"
-            className="inline-flex min-h-[38px] flex-1 items-center justify-center rounded-control bg-accent px-3 text-[14px] font-semibold text-white hover:bg-accent-strong"
+            className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-button bg-navy-deep px-5 text-[14px] font-semibold text-white hover:bg-accent cursor-pointer"
           >
             Filter
           </button>
           {hasFilter ? (
             <Link
               href="/findings"
-              className="inline-flex min-h-[38px] items-center rounded-control border border-line-strong bg-surface px-3 text-[14px] font-semibold text-ink hover:bg-paper"
+              className="inline-flex min-h-[40px] items-center rounded-button border border-line bg-surface px-4 text-[14px] font-semibold text-ink hover:bg-paper hover:border-line-strong"
             >
               Reset
             </Link>

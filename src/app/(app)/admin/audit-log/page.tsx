@@ -58,7 +58,7 @@ export default async function AdminAuditLogPage({ searchParams }: PageProps) {
             type="search"
             defaultValue={q ?? ""}
             placeholder="Contoh: PERIOD_OPENED atau admin@"
-            className="block w-full min-h-[38px] rounded-control border border-line-strong bg-surface px-3 py-1.5 text-[15px] text-ink"
+            className="block w-full min-h-[42px] rounded-input border border-line bg-surface px-4 py-2 text-[15px] text-ink placeholder:text-ink-soft/75 shadow-[0_1px_2px_rgba(15,29,51,0.03)] focus:border-accent focus:ring-2 focus:ring-accent/15 focus:outline-none"
           />
         </div>
 
@@ -73,7 +73,7 @@ export default async function AdminAuditLogPage({ searchParams }: PageProps) {
             id="audit-entity"
             name="entityType"
             defaultValue={entityType ?? ""}
-            className="block w-full min-h-[38px] rounded-control border border-line-strong bg-surface px-3 py-1.5 text-[15px] text-ink"
+            className="block w-full min-h-[42px] rounded-input border border-line bg-surface px-3.5 py-2 text-[15px] text-ink shadow-[0_1px_2px_rgba(15,29,51,0.03)] focus:border-accent focus:ring-2 focus:ring-accent/15 focus:outline-none"
           >
             <option value="">Semua entitas</option>
             {result.entityTypes.map((et) => (
@@ -87,14 +87,14 @@ export default async function AdminAuditLogPage({ searchParams }: PageProps) {
         <div className="flex items-center gap-2">
           <button
             type="submit"
-            className="inline-flex min-h-[38px] items-center rounded-control bg-accent px-4 py-1.5 text-[14px] font-semibold text-white hover:bg-accent-strong"
+            className="inline-flex min-h-[40px] items-center rounded-button bg-navy-deep px-5 py-1.5 text-[14px] font-semibold text-white hover:bg-accent cursor-pointer"
           >
             Terapkan filter
           </button>
           {hasFilter ? (
             <Link
               href="/admin/audit-log"
-              className="inline-flex min-h-[38px] items-center rounded-control border border-line-strong bg-surface px-3 py-1.5 text-[14px] font-semibold text-ink hover:bg-paper"
+              className="inline-flex min-h-[40px] items-center rounded-button border border-line bg-surface px-4 py-1.5 text-[14px] font-semibold text-ink hover:bg-paper hover:border-line-strong"
             >
               Atur ulang
             </Link>

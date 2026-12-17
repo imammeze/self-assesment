@@ -52,24 +52,24 @@ export function PaginationBar({
         {page > 1 ? (
           <Link
             href={buildHref(basePath, query, page - 1)}
-            className="inline-flex min-h-[36px] items-center rounded-control border border-line-strong bg-surface px-3 py-1 font-semibold text-ink hover:bg-paper"
+            className="inline-flex min-h-[36px] items-center rounded-button border border-line bg-surface px-4 py-1 font-semibold text-ink hover:bg-paper hover:border-line-strong"
           >
             Sebelumnya
           </Link>
         ) : (
-          <span className="inline-flex min-h-[36px] items-center rounded-control border border-line bg-paper px-3 py-1 text-ink-soft/60">
+          <span className="inline-flex min-h-[36px] items-center rounded-button border border-line bg-paper px-4 py-1 text-ink-soft/60">
             Sebelumnya
           </span>
         )}
         {page < totalPages ? (
           <Link
             href={buildHref(basePath, query, page + 1)}
-            className="inline-flex min-h-[36px] items-center rounded-control border border-line-strong bg-surface px-3 py-1 font-semibold text-ink hover:bg-paper"
+            className="inline-flex min-h-[36px] items-center rounded-button border border-line bg-surface px-4 py-1 font-semibold text-ink hover:bg-paper hover:border-line-strong"
           >
             Berikutnya
           </Link>
         ) : (
-          <span className="inline-flex min-h-[36px] items-center rounded-control border border-line bg-paper px-3 py-1 text-ink-soft/60">
+          <span className="inline-flex min-h-[36px] items-center rounded-button border border-line bg-paper px-4 py-1 text-ink-soft/60">
             Berikutnya
           </span>
         )}

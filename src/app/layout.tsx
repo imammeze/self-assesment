@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Source_Sans_3, Source_Serif_4 } from "next/font/google";
+import { ToastProvider } from "@/components/ui/ToastProvider";
 import "./globals.css";
 
 const sourceSans = Source_Sans_3({
@@ -31,7 +32,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="id" className={`${sourceSans.variable} ${sourceSerif.variable}`}>
-      <body className="min-h-screen bg-paper text-ink antialiased">{children}</body>
+      <body className="min-h-screen bg-paper text-ink antialiased">
+        {children}
+        <ToastProvider />
+      </body>
     </html>
   );
 }

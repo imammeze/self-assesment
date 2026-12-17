@@ -21,7 +21,7 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
           ref={ref}
           type={visible ? "text" : "password"}
           disabled={disabled}
-          className={["pr-10", className].filter(Boolean).join(" ")}
+          className={["pr-11", className].filter(Boolean).join(" ")}
           {...props}
         />
         <button
@@ -33,7 +33,7 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
           }
           aria-pressed={visible}
           title={visible ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
-          className="absolute inset-y-0 right-0 flex items-center px-3 text-ink-soft hover:text-ink focus-visible:text-accent disabled:pointer-events-none disabled:opacity-50"
+          className="absolute inset-y-0 right-0 flex items-center rounded-r-input px-3.5 text-ink-soft hover:text-ink focus-visible:text-accent disabled:pointer-events-none disabled:opacity-50"
         >
           {visible ? <EyeOffIcon size={17} /> : <EyeIcon size={17} />}
         </button>
