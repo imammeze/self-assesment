@@ -61,3 +61,14 @@ export const updateAppSettingSchema = z.object({
   key: z.string().trim().min(1),
   value: z.string().trim().min(1, "Nilai pengaturan wajib diisi.").max(200),
 });
+
+export const deleteStandardEntitySchema = z.object({
+  id: z.string().min(1, "ID tidak valid."),
+});
+
+export const bulkDeleteClausesSchema = z.object({
+  ids: z
+    .array(z.string().min(1))
+    .min(1, "Pilih minimal satu klausul untuk dihapus.")
+    .max(500, "Maksimal 500 klausul dapat dihapus sekaligus."),
+});

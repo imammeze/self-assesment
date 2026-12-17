@@ -17,13 +17,19 @@ export async function listStandardsStructureOnly(user: SessionUser) {
             orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
             include: {
               parent: { select: { id: true, code: true } },
-              _count: { select: { questions: true } },
+              _count: { select: { questions: true, children: true } },
             },
           },
         },
       },
       _count: {
-        select: { questions: true, assessments: true },
+        select: {
+          questions: true,
+          assessments: true,
+          categories: true,
+          clauses: true,
+          periodStandards: true,
+        },
       },
     },
   });

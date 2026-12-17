@@ -8,10 +8,14 @@ export {
 export {
   createStandardAction,
   updateStandardAction,
+  deleteStandardAction,
   createCategoryAction,
   updateCategoryAction,
+  deleteCategoryAction,
   createClauseAction,
   updateClauseAction,
+  deleteClauseAction,
+  bulkDeleteClausesAction,
   updateFindingStatusConfigAction,
   updateAppSettingAction,
 } from "./actions";
