@@ -18,6 +18,7 @@ export interface ComplianceHeatmapProps {
   categories: Array<{ code: string; name: string }>;
   cells: HeatmapCell[];
   lowestCells: HeatmapCell[];
+  accessibleAssessmentIds?: string[];
 }
 
 function scoreToCellColors(score: number | null): {
@@ -40,9 +41,16 @@ export function ComplianceHeatmap({
   categories,
   cells,
   lowestCells,
+  accessibleAssessmentIds,
 }: ComplianceHeatmapProps) {
   const router = useRouter();
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const accessibleSet = accessibleAssessmentIds
+    ? new Set(accessibleAssessmentIds)
+    : null;
+  const canOpenAssessment = (assessmentId: string) =>
+    accessibleSet === null || accessibleSet.has(assessmentId);
 
   const cellMap = new Map<string, HeatmapCell>(
     cells.map((c) => [`${c.departmentId}::${c.categoryCode}`, c])
@@ -166,8 +174,9 @@ export function ComplianceHeatmap({
 
     chart.on("click", (params: unknown) => {
       const p = params as { data?: { cell?: HeatmapCell } };
-      if (p.data?.cell?.assessmentId) {
-        router.push(`/assessments/${p.data.cell.assessmentId}`);
+      const assessmentId = p.data?.cell?.assessmentId;
+      if (assessmentId && canOpenAssessment(assessmentId)) {
+        router.push(`/assessments/${assessmentId}`);
       }
     });
 
@@ -188,7 +197,9 @@ export function ComplianceHeatmap({
         <div className="rounded-panel border border-line bg-surface p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <p className="text-[13px] font-semibold text-ink">
-              Visualisasi Matriks (Apache ECharts, klik sel untuk membuka lembar)
+              {accessibleSet
+                ? "Visualisasi Matriks (Apache ECharts, klik sel unit penugasan Anda untuk validasi)"
+                : "Visualisasi Matriks (Apache ECharts, klik sel untuk membuka lembar)"}
             </p>
             <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-soft">
               <span>Skala:</span>
@@ -248,31 +259,43 @@ export function ComplianceHeatmap({
                     scope="row"
                     className="px-3 py-2 font-semibold text-ink whitespace-nowrap"
                   >
-                    <Link
-                      href={`/assessments/${dept.assessmentId}`}
-                      className="hover:text-accent hover:underline"
-                    >
-                      {dept.code}
-                    </Link>
+                    {canOpenAssessment(dept.assessmentId) ? (
+                      <Link
+                        href={`/assessments/${dept.assessmentId}`}
+                        className="hover:text-accent hover:underline"
+                      >
+                        {dept.code}
+                      </Link>
+                    ) : (
+                      <span>{dept.code}</span>
+                    )}
                   </th>
                   {categories.map((cat) => {
                     const cell = cellMap.get(`${dept.id}::${cat.code}`);
                     const score = cell?.score ?? null;
                     const style = scoreToCellColors(score);
+                    const cellClasses = [
+                      "block rounded-control px-2 py-1.5 text-center font-semibold tabular-nums",
+                      style.isNa
+                        ? "border border-line na-hatch text-ink-soft"
+                        : `${style.bg} ${style.fg}`,
+                    ].join(" ");
+                    const title = `${dept.code} - ${cat.name}: ${formatScore(score)} (${cell?.answeredCount ?? 0}/${cell?.applicableCount ?? 0} butir)`;
                     return (
                       <td key={cat.code} className="p-1">
-                        <Link
-                          href={`/assessments/${dept.assessmentId}`}
-                          title={`${dept.code} - ${cat.name}: ${formatScore(score)} (${cell?.answeredCount ?? 0}/${cell?.applicableCount ?? 0} butir)`}
-                          className={[
-                            "block rounded-control px-2 py-1.5 text-center font-semibold tabular-nums transition-opacity duration-100 hover:opacity-90",
-                            style.isNa
-                              ? "border border-line na-hatch text-ink-soft"
-                              : `${style.bg} ${style.fg}`,
-                          ].join(" ")}
-                        >
-                          {formatScore(score)}
-                        </Link>
+                        {canOpenAssessment(dept.assessmentId) ? (
+                          <Link
+                            href={`/assessments/${dept.assessmentId}`}
+                            title={title}
+                            className={`${cellClasses} transition-opacity duration-100 hover:opacity-90`}
+                          >
+                            {formatScore(score)}
+                          </Link>
+                        ) : (
+                          <span title={title} className={cellClasses}>
+                            {formatScore(score)}
+                          </span>
+                        )}
                       </td>
                     );
                   })}
@@ -302,15 +325,9 @@ export function ComplianceHeatmap({
           </p>
         ) : (
           <ol className="divide-y divide-line">
-            {lowestCells.map((cell) => (
-              <li
-                key={`${cell.departmentId}-${cell.categoryCode}`}
-                className="py-2"
-              >
-                <Link
-                  href={`/assessments/${cell.assessmentId}`}
-                  className="flex items-start justify-between gap-2 hover:text-accent"
-                >
+            {lowestCells.map((cell) => {
+              const inner = (
+                <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <span className="font-semibold text-ink tabular-nums">
                       {cell.departmentCode}
@@ -322,9 +339,26 @@ export function ComplianceHeatmap({
                   <span className="shrink-0 rounded-control border border-line-strong bg-paper px-2 py-0.5 text-[13px] font-semibold text-ink tabular-nums">
                     {formatScore(cell.score)}
                   </span>
-                </Link>
-              </li>
-            ))}
+                </div>
+              );
+              return (
+                <li
+                  key={`${cell.departmentId}-${cell.categoryCode}`}
+                  className="py-2"
+                >
+                  {canOpenAssessment(cell.assessmentId) ? (
+                    <Link
+                      href={`/assessments/${cell.assessmentId}`}
+                      className="block hover:text-accent"
+                    >
+                      {inner}
+                    </Link>
+                  ) : (
+                    inner
+                  )}
+                </li>
+              );
+            })}
           </ol>
         )}
       </aside>

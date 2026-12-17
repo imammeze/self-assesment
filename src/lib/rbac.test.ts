@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canAccessMonitoringDashboard,
   canUserBeAuditorForUnit,
   deriveAvailableRoles,
   evaluateAssessmentAccess,
@@ -206,5 +207,78 @@ describe("RBAC pemisahan peran dan kepemilikan objek (PRD 3.1, K8, K9)", () => {
     expect(roles).toEqual(["AUDITOR", "AUDITEE"]);
     expect(resolveActiveRole(roles, "AUDITEE")).toBe("AUDITEE");
     expect(resolveActiveRole(roles, "ADMIN")).toBe("AUDITOR");
+  });
+
+  it("akses dashboard pemantauan diizinkan untuk Admin dan Auditor aktif, ditolak untuk Auditee", () => {
+    expect(
+      canAccessMonitoringDashboard({
+        isAdmin: true,
+        activeRole: "ADMIN",
+        competencyStandardIds: [],
+        assignedAssessmentIds: [],
+      })
+    ).toBe(true);
+
+    expect(
+      canAccessMonitoringDashboard({
+        isAdmin: false,
+        activeRole: "AUDITOR",
+        competencyStandardIds: ["iso-37001"],
+        assignedAssessmentIds: [],
+      })
+    ).toBe(true);
+
+    expect(
+      canAccessMonitoringDashboard({
+        isAdmin: false,
+        activeRole: "AUDITEE",
+        competencyStandardIds: ["iso-37001"],
+        assignedAssessmentIds: ["asm-1"],
+      })
+    ).toBe(false);
+
+    expect(
+      canAccessMonitoringDashboard({
+        isAdmin: false,
+        activeRole: "AUDITOR",
+        competencyStandardIds: [],
+        assignedAssessmentIds: [],
+      })
+    ).toBe(false);
+  });
+
+  it("auditor di luar penugasan dapat melihat hasil lintas unit (semua status) tanpa validasi atau unduh evidence", () => {
+    const observingAuditor = {
+      id: "auditor-2",
+      isAdmin: false,
+      activeRole: "AUDITOR" as const,
+      competencyStandardIds: ["iso-37001"],
+      assignedAssessmentIds: ["asm-other"],
+      orgUnitIds: [],
+      blockedAuditUnitIds: [],
+    };
+
+    for (const status of ["DRAFT", "SUBMITTED", "IN_REVIEW", "COMPLETED"] as const) {
+      const decision = evaluateAssessmentAccess(observingAuditor, {
+        ...baseAssessment,
+        status,
+      });
+
+      expect(decision.canView).toBe(true);
+      expect(decision.canSeeOptionScores).toBe(true);
+      expect(decision.canSeeResultSummary).toBe(true);
+      expect(decision.canDownloadEvidence).toBe(false);
+      expect(decision.canReview).toBe(false);
+      expect(decision.canAnswer).toBe(false);
+      expect(decision.canSubmit).toBe(false);
+      expect(decision.canManageFindingsAsAuditor).toBe(false);
+    }
+
+    const assignedDecision = evaluateAssessmentAccess(
+      { ...observingAuditor, id: "auditor-1" },
+      { ...baseAssessment, status: "SUBMITTED" }
+    );
+    expect(assignedDecision.canDownloadEvidence).toBe(true);
+    expect(assignedDecision.canReview).toBe(true);
   });
 });

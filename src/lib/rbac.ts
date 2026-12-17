@@ -31,6 +31,7 @@ export interface AssessmentAccessTarget {
 
 export interface AssessmentAccessDecision {
   canView: boolean;
+  canDownloadEvidence: boolean;
   canAnswer: boolean;
   canSubmit: boolean;
   canReview: boolean;
@@ -114,7 +115,13 @@ export function canUserBeAuditorForUnit(
 
 // Evaluasi hak akses murni terhadap sebuah assessment (digunakan di server action, route handler, dan pengujian unit).
 export function evaluateAssessmentAccess(
-  user: Pick<SessionUser, "id" | "isAdmin" | "orgUnitIds" | "blockedAuditUnitIds">,
+  user: Pick<SessionUser, "id" | "isAdmin" | "orgUnitIds" | "blockedAuditUnitIds"> &
+    Partial<
+      Pick<
+        SessionUser,
+        "activeRole" | "competencyStandardIds" | "assignedAssessmentIds"
+      >
+    >,
   target: AssessmentAccessTarget
 ): AssessmentAccessDecision {
   const isAuditeeOfUnit = user.orgUnitIds.includes(target.orgUnitId);
@@ -123,7 +130,23 @@ export function evaluateAssessmentAccess(
 
   // PRD K9: Meskipun terjadi salah penugasan historis, auditee unit atau unit induknya tetap diblokir meninjau.
   const canActAsAuditor = isAssignedAuditor && !isBlockedSelfAudit;
-  const canView = user.isAdmin || isAuditeeOfUnit || canActAsAuditor;
+
+  // Auditor yang tidak ditugaskan tetap dapat melihat hasil unit lain (semua status) secara read-only,
+  // namun tanpa hak validasi maupun mengunduh berkas evidence unit tersebut.
+  const isAuditorObserverCandidate =
+    !user.isAdmin &&
+    user.activeRole === "AUDITOR" &&
+    ((user.competencyStandardIds?.length ?? 0) > 0 ||
+      (user.assignedAssessmentIds?.length ?? 0) > 0);
+  const isExternalAuditorViewer =
+    isAuditorObserverCandidate &&
+    !canActAsAuditor &&
+    !isAuditeeOfUnit &&
+    !isBlockedSelfAudit;
+
+  const canView =
+    user.isAdmin || isAuditeeOfUnit || canActAsAuditor || isExternalAuditorViewer;
+  const canDownloadEvidence = user.isAdmin || isAuditeeOfUnit || canActAsAuditor;
 
   const periodIsOpen = target.periodStatus === "OPEN";
   const auditeeEditableStatus =
@@ -137,12 +160,14 @@ export function evaluateAssessmentAccess(
   const canSubmit = canAnswer;
   const canReview = canActAsAuditor && periodIsOpen && auditorReviewableStatus;
 
-  // PRD K8: Nilai angka opsi disembunyikan dari Auditee, terlihat oleh Admin dan Auditor penugasan.
+  // PRD K8: Nilai angka opsi disembunyikan dari Auditee, terlihat oleh Admin dan Auditor (non-auditee unit).
   // Ringkasan hasil (% Compliance per kategori, grafik radar, dan Finding Score) baru tampil untuk Auditee setelah dikirim/selesai.
-  const canSeeOptionScores = user.isAdmin || canActAsAuditor;
+  const canSeeOptionScores =
+    user.isAdmin || canActAsAuditor || isExternalAuditorViewer;
   const canSeeResultSummary =
     user.isAdmin ||
     canActAsAuditor ||
+    isExternalAuditorViewer ||
     (isAuditeeOfUnit &&
       (target.status === "SUBMITTED" ||
         target.status === "IN_REVIEW" ||
@@ -153,6 +178,7 @@ export function evaluateAssessmentAccess(
 
   return {
     canView,
+    canDownloadEvidence,
     canAnswer,
     canSubmit,
     canReview,
@@ -226,6 +252,20 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
   };
 }
 
+export function canAccessMonitoringDashboard(
+  user: Pick<
+    SessionUser,
+    "isAdmin" | "activeRole" | "competencyStandardIds" | "assignedAssessmentIds"
+  >
+): boolean {
+  if (user.isAdmin) return true;
+  return (
+    user.activeRole === "AUDITOR" &&
+    (user.competencyStandardIds.length > 0 ||
+      user.assignedAssessmentIds.length > 0)
+  );
+}
+
 export async function requireAuth(): Promise<SessionUser> {
   const user = await getCurrentUser();
   if (!user) {
@@ -242,9 +282,25 @@ export async function requireAdmin(): Promise<SessionUser> {
   return user;
 }
 
+export async function requireAuditorOrAdmin(): Promise<SessionUser> {
+  const user = await requireAuth();
+  if (!canAccessMonitoringDashboard(user)) {
+    redirect("/dashboard");
+  }
+  return user;
+}
+
 export async function requireAdminApi(): Promise<SessionUser | null> {
   const user = await getCurrentUser();
   if (!user || !user.isAdmin) {
+    return null;
+  }
+  return user;
+}
+
+export async function requireMonitoringApi(): Promise<SessionUser | null> {
+  const user = await getCurrentUser();
+  if (!user || !canAccessMonitoringDashboard(user)) {
     return null;
   }
   return user;

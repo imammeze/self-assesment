@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { getCurrentUser } from "@/lib/rbac";
+import { canAccessMonitoringDashboard, getCurrentUser } from "@/lib/rbac";
 import { getAdminLiveChartsData } from "@/modules/reports";
 
 const querySchema = z.object({
@@ -16,9 +16,9 @@ export async function GET(request: NextRequest) {
       { status: 401 }
     );
   }
-  if (!user.isAdmin || user.activeRole !== "ADMIN") {
+  if (!canAccessMonitoringDashboard(user)) {
     return NextResponse.json(
-      { error: "Hanya Admin yang dapat mengakses grafik dashboard ini." },
+      { error: "Hanya Admin atau Auditor yang dapat mengakses grafik dashboard ini." },
       { status: 403 }
     );
   }

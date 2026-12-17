@@ -90,9 +90,12 @@ export async function GET(
     auditorUserIds: asm.auditors.map((a) => a.userId),
   });
 
-  if (!access.canView) {
+  if (!access.canDownloadEvidence) {
     return NextResponse.json(
-      { error: "Anda tidak memiliki izin mengakses berkas ini." },
+      {
+        error:
+          "Anda tidak memiliki izin mengunduh berkas evidence untuk unit di luar penugasan Anda.",
+      },
       { status: 403 }
     );
   }
