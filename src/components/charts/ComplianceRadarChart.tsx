@@ -2,15 +2,22 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import * as echarts from "echarts";
-import { formatScore } from "@/lib/format";
-import type { CategoryComplianceAverage } from "@/modules/scoring";
+import { formatScore, formatSignedDelta } from "@/lib/format";
+import {
+  calculateScoreDelta,
+  type CategoryComplianceAverage,
+} from "@/modules/scoring";
 
 export interface ComplianceRadarChartProps {
   title: string;
   items: CategoryComplianceAverage[];
+  comparisonItems?: CategoryComplianceAverage[];
+  primaryLabel?: string;
+  comparisonLabel?: string;
   scaleMode?: "adaptive" | "full";
   showPointLabels?: boolean;
   lineColor?: string;
+  comparisonLineColor?: string;
   splitLineColor?: string;
   heightClassName?: string;
 }
@@ -58,9 +65,13 @@ function computeRadarScale(scores: number[]): {
 export function ComplianceRadarChart({
   title,
   items,
+  comparisonItems,
+  primaryLabel = "Sebelum Audit (Self)",
+  comparisonLabel = "Setelah Audit (Tervalidasi)",
   scaleMode = "adaptive",
   showPointLabels = true,
   lineColor = "#a21caf",
+  comparisonLineColor = "#033c8b",
   splitLineColor = "#0ea5e9",
   heightClassName = "h-[340px]",
 }: ComplianceRadarChartProps) {
@@ -75,9 +86,23 @@ export function ComplianceRadarChart({
     [items]
   );
 
+  const validComparisonScores = useMemo(
+    () =>
+      (comparisonItems ?? [])
+        .map((item) => item.averageScore)
+        .filter((s): s is number => s !== null),
+    [comparisonItems]
+  );
+
+  const hasComparison = validComparisonScores.length > 0;
+
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || items.length === 0 || validScores.length === 0) {
+    if (
+      !el ||
+      items.length === 0 ||
+      (validScores.length === 0 && validComparisonScores.length === 0)
+    ) {
       if (chartRef.current) {
         chartRef.current.dispose();
         chartRef.current = null;
@@ -91,7 +116,7 @@ export function ComplianceRadarChart({
     const scale =
       scaleMode === "full"
         ? { min: 0, splitNumber: 5 }
-        : computeRadarScale(validScores);
+        : computeRadarScale([...validScores, ...validComparisonScores]);
     const indicators = items.map((item, index) => ({
       name: wrapAxisLabel(item.categoryName),
       min: scale.min,
@@ -102,6 +127,110 @@ export function ComplianceRadarChart({
     const values = items.map((item) =>
       item.averageScore !== null ? Number(item.averageScore.toFixed(2)) : scale.min
     );
+    const comparisonMap = new Map(
+      (comparisonItems ?? []).map((item) => [item.categoryCode, item])
+    );
+    const comparisonValues = items.map((item) => {
+      const cmp = comparisonMap.get(item.categoryCode);
+      return cmp && cmp.averageScore !== null
+        ? Number(cmp.averageScore.toFixed(2))
+        : scale.min;
+    });
+
+    const radarData = [
+      {
+        value: values,
+        name: hasComparison ? primaryLabel : title,
+        lineStyle: {
+          color: lineColor,
+          width: hasComparison ? 2.5 : 3,
+          type: hasComparison ? ("dashed" as const) : ("solid" as const),
+        },
+        itemStyle: {
+          color: lineColor,
+        },
+        areaStyle: {
+          color:
+            lineColor === "#dc2626"
+              ? "rgba(220, 38, 38, 0.08)"
+              : lineColor === "#033c8b"
+                ? "rgba(3, 60, 139, 0.08)"
+                : "rgba(162, 28, 175, 0.08)",
+        },
+        label: {
+          show: showPointLabels && !hasComparison,
+          backgroundColor: "#dc2626",
+          color: "#ffffff",
+          fontWeight: 700,
+          fontSize: 11,
+          padding: [3, 6],
+          borderRadius: 2,
+          formatter: (params: unknown) => {
+            const p = params as {
+              value?: unknown;
+              dimensionIndex?: number;
+            };
+            if (
+              typeof p.dimensionIndex === "number" &&
+              items[p.dimensionIndex]
+            ) {
+              return formatScore(items[p.dimensionIndex]?.averageScore);
+            }
+            if (typeof p.value === "number") {
+              return formatScore(p.value);
+            }
+            return "";
+          },
+        },
+      },
+      ...(hasComparison
+        ? [
+            {
+              value: comparisonValues,
+              name: comparisonLabel,
+              lineStyle: {
+                color: comparisonLineColor,
+                width: 3,
+              },
+              itemStyle: {
+                color: comparisonLineColor,
+              },
+              areaStyle: {
+                color:
+                  comparisonLineColor === "#dc2626"
+                    ? "rgba(220, 38, 38, 0.1)"
+                    : "rgba(3, 60, 139, 0.1)",
+              },
+              label: {
+                show: showPointLabels,
+                backgroundColor: comparisonLineColor,
+                color: "#ffffff",
+                fontWeight: 700,
+                fontSize: 11,
+                padding: [3, 6],
+                borderRadius: 2,
+                formatter: (params: unknown) => {
+                  const p = params as {
+                    dimensionIndex?: number;
+                  };
+                  if (
+                    typeof p.dimensionIndex === "number" &&
+                    items[p.dimensionIndex]
+                  ) {
+                    const cmp = comparisonMap.get(
+                      items[p.dimensionIndex]!.categoryCode
+                    );
+                    return cmp && cmp.averageScore !== null
+                      ? formatScore(cmp.averageScore)
+                      : "";
+                  }
+                  return "";
+                },
+              },
+            },
+          ]
+        : []),
+    ];
 
     chart.setOption(
       {
@@ -111,13 +240,26 @@ export function ComplianceRadarChart({
           confine: true,
           formatter: () => {
             const rows = items.map((item) => {
-              const scoreText =
+              const selfText =
                 item.averageScore !== null
-                  ? `<strong>${formatScore(item.averageScore)}%</strong> (${item.departmentCount} unit)`
-                  : "<span style=\"color:#465468\">n/a</span>";
-              return `<div style="display:flex;justify-content:space-between;gap:16px"><span>${item.categoryName}</span><span>${scoreText}</span></div>`;
+                  ? `${formatScore(item.averageScore)}%`
+                  : "n/a";
+              if (!hasComparison) {
+                const scoreText =
+                  item.averageScore !== null
+                    ? `<strong>${selfText}</strong> (${item.departmentCount} unit)`
+                    : `<span style="color:#465468">n/a</span>`;
+                return `<div style="display:flex;justify-content:space-between;gap:16px"><span>${item.categoryName}</span><span>${scoreText}</span></div>`;
+              }
+              const cmp = comparisonMap.get(item.categoryCode);
+              const valScore = cmp?.averageScore ?? null;
+              const valText = valScore !== null ? `${formatScore(valScore)}%` : "n/a";
+              const delta = calculateScoreDelta(item.averageScore, valScore);
+              const deltaText =
+                delta !== null ? ` (${formatSignedDelta(delta)})` : "";
+              return `<div style="display:flex;justify-content:space-between;gap:16px"><span>${item.categoryName}</span><span>Self: <strong>${selfText}</strong> | Validasi: <strong>${valText}</strong>${deltaText}</span></div>`;
             });
-            return `<div style="min-width:220px"><div style="font-weight:700;margin-bottom:6px">${title}</div>${rows.join("")}</div>`;
+            return `<div style="min-width:240px"><div style="font-weight:700;margin-bottom:6px">${title}</div>${rows.join("")}</div>`;
           },
         },
         radar: {
@@ -158,50 +300,7 @@ export function ComplianceRadarChart({
             type: "radar",
             symbol: "circle",
             symbolSize: 6,
-            data: [
-              {
-                value: values,
-                name: title,
-                lineStyle: {
-                  color: lineColor,
-                  width: 3,
-                },
-                itemStyle: {
-                  color: lineColor,
-                },
-                areaStyle: {
-                  color:
-                    lineColor === "#dc2626"
-                      ? "rgba(220, 38, 38, 0.08)"
-                      : "rgba(162, 28, 175, 0.08)",
-                },
-                label: {
-                  show: showPointLabels,
-                  backgroundColor: "#dc2626",
-                  color: "#ffffff",
-                  fontWeight: 700,
-                  fontSize: 11,
-                  padding: [3, 6],
-                  borderRadius: 2,
-                  formatter: (params: unknown) => {
-                    const p = params as {
-                      value?: unknown;
-                      dimensionIndex?: number;
-                    };
-                    if (
-                      typeof p.dimensionIndex === "number" &&
-                      items[p.dimensionIndex]
-                    ) {
-                      return formatScore(items[p.dimensionIndex]?.averageScore);
-                    }
-                    if (typeof p.value === "number") {
-                      return formatScore(p.value);
-                    }
-                    return "";
-                  },
-                },
-              },
-            ],
+            data: radarData,
           },
         ],
       },
@@ -221,12 +320,18 @@ export function ComplianceRadarChart({
       window.removeEventListener("resize", handleResize);
     };
   }, [
+    comparisonItems,
+    comparisonLabel,
+    comparisonLineColor,
+    hasComparison,
     items,
     lineColor,
+    primaryLabel,
     scaleMode,
     showPointLabels,
     splitLineColor,
     title,
+    validComparisonScores,
     validScores,
   ]);
 
@@ -244,7 +349,28 @@ export function ComplianceRadarChart({
       <h3 className="text-center font-serif text-[17px] font-semibold text-ink">
         {title}
       </h3>
-      {items.length === 0 || validScores.length === 0 ? (
+      {hasComparison ? (
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[12px] text-ink-soft">
+          <span className="inline-flex items-center gap-1.5">
+            <span
+              className="inline-block w-4 border-t-2 border-dashed"
+              style={{ borderColor: lineColor }}
+              aria-hidden="true"
+            />
+            <span>{primaryLabel}</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span
+              className="inline-block w-4 border-t-2"
+              style={{ borderColor: comparisonLineColor }}
+              aria-hidden="true"
+            />
+            <span className="font-semibold text-ink">{comparisonLabel}</span>
+          </span>
+        </div>
+      ) : null}
+      {items.length === 0 ||
+      (validScores.length === 0 && validComparisonScores.length === 0) ? (
         <div className="flex h-[320px] items-center justify-center rounded-control border border-dashed border-line bg-paper px-4 text-center text-[13px] text-ink-soft">
           Belum ada skor jawaban yang dapat dirata-ratakan pada grafik radar.
         </div>

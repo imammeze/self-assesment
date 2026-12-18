@@ -17,6 +17,8 @@ export interface AdminLiveChartsSectionProps {
   standardId: string | null;
   standardCode: string | null;
   initialCategoryRadar: CategoryComplianceAverage[];
+  initialSelfCategoryRadar?: CategoryComplianceAverage[];
+  initialValidatedCategoryRadar?: CategoryComplianceAverage[];
   initialFindingByDepartment: DepartmentFindingStatusCounts[];
 }
 
@@ -29,10 +31,18 @@ export function AdminLiveChartsSection({
   standardId,
   standardCode,
   initialCategoryRadar,
+  initialSelfCategoryRadar,
+  initialValidatedCategoryRadar,
   initialFindingByDepartment,
 }: AdminLiveChartsSectionProps) {
   const [categoryRadar, setCategoryRadar] =
     useState<CategoryComplianceAverage[]>(initialCategoryRadar);
+  const [selfCategoryRadar, setSelfCategoryRadar] = useState<
+    CategoryComplianceAverage[]
+  >(initialSelfCategoryRadar ?? initialCategoryRadar);
+  const [validatedCategoryRadar, setValidatedCategoryRadar] = useState<
+    CategoryComplianceAverage[]
+  >(initialValidatedCategoryRadar ?? []);
   const [findingByDepartment, setFindingByDepartment] = useState<
     DepartmentFindingStatusCounts[]
   >(initialFindingByDepartment);
@@ -50,6 +60,8 @@ export function AdminLiveChartsSection({
       if (!res.ok) return;
       const data = (await res.json()) as AdminLiveChartsPayload;
       setCategoryRadar(data.categoryRadar);
+      setSelfCategoryRadar(data.selfCategoryRadar);
+      setValidatedCategoryRadar(data.validatedCategoryRadar);
       setFindingByDepartment(data.findingByDepartment);
       setLastUpdatedIso(data.updatedAt);
     } catch {
@@ -123,7 +135,13 @@ export function AdminLiveChartsSection({
       </div>
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] items-start">
-        <ComplianceRadarChart title={radarTitle} items={categoryRadar} />
+        <ComplianceRadarChart
+          title={radarTitle}
+          items={selfCategoryRadar.length > 0 ? selfCategoryRadar : categoryRadar}
+          comparisonItems={validatedCategoryRadar}
+          lineColor="#6e7f96"
+          comparisonLineColor="#033c8b"
+        />
         <FindingStatusLineChart
           title={findingTitle}
           items={findingByDepartment}

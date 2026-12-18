@@ -4,6 +4,7 @@ export {
   getAuditeeDashboardData,
   getAuditeeSessionDetailForUser,
   type AdminDashboardData,
+  type AdminDepartmentSummary,
   type AdminLiveChartsPayload,
   type AuditeeAssessmentResultSummary,
   type AuditeeSessionItem,

@@ -1,11 +1,12 @@
 import {
   DEFAULT_FINDING_POINTS,
+  FINDING_SOURCE_LABELS,
   FINDING_STATUS_LABELS,
   type FindingStatusKey,
 } from "@/lib/labels";
-import { formatPercent } from "@/lib/format";
+import { formatPercent, formatSignedDelta } from "@/lib/format";
 import { FindingStatusMark } from "@/components/ui/StatusMark";
-import type { FindingPointsSummary } from "@/modules/scoring";
+import { calculateScoreDelta, type FindingPointsSummary } from "@/modules/scoring";
 
 const ORDERED_STATUSES: FindingStatusKey[] = [
   "COMPLIANCE",
@@ -26,13 +27,18 @@ const BAR_COLOR_CLASS: Record<FindingStatusKey, string> = {
 // PRD 7.2: Distribusi poin temuan (5/4/3/2/1) disajikan terpisah dari skor jawaban.
 export function FindingDistributionBars({
   summary,
+  selfSummary,
+  validatedSummary,
 }: {
   summary: FindingPointsSummary;
+  selfSummary?: FindingPointsSummary;
+  validatedSummary?: FindingPointsSummary;
 }) {
   if (summary.totalAssessed === 0) {
     return (
       <p className="text-[13px] text-ink-soft">
-        Belum ada status temuan yang ditetapkan oleh auditor pada periode ini.
+        Belum ada status temuan awal auditee maupun ketetapan resmi auditor pada
+        periode ini.
       </p>
     );
   }
@@ -42,8 +48,29 @@ export function FindingDistributionBars({
     ...ORDERED_STATUSES.map((code) => summary.countsByStatus[code] ?? 0)
   );
 
+  const sourceText =
+    summary.source === "MIXED"
+      ? `${FINDING_SOURCE_LABELS.MIXED} (${summary.officialCount} validasi auditor, ${summary.selfCount} usulan awal)`
+      : summary.source === "NONE"
+        ? "Belum ada data"
+        : FINDING_SOURCE_LABELS[summary.source];
+
+  const hasPointsComparison =
+    Boolean(validatedSummary && validatedSummary.totalAssessed > 0) &&
+    Boolean(selfSummary && selfSummary.totalAssessed > 0);
+  const pointsPercentageDelta = hasPointsComparison
+    ? calculateScoreDelta(
+        selfSummary?.pointPercentage ?? null,
+        validatedSummary?.pointPercentage ?? null
+      )
+    : null;
+
   return (
     <div className="space-y-3">
+      <p className="text-[12px] text-ink-soft">
+        Sumber status: <strong className="text-ink">{sourceText}</strong>
+      </p>
+
       <div className="flex flex-wrap items-baseline justify-between gap-2 text-[13px] text-ink-soft tabular-nums">
         <span>
           Total butir bertemuan:{" "}
@@ -87,6 +114,29 @@ export function FindingDistributionBars({
           );
         })}
       </div>
+
+      {hasPointsComparison && selfSummary && validatedSummary ? (
+        <div className="border-t border-line pt-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-soft tabular-nums">
+          <span>
+            Usulan awal auditee:{" "}
+            <strong className="text-ink">
+              {formatPercent(selfSummary.pointPercentage)}
+            </strong>{" "}
+            ({selfSummary.totalPoints}/{selfSummary.maxPossiblePoints})
+          </span>
+          <span>
+            Tervalidasi auditor ({validatedSummary.totalAssessed} butir):{" "}
+            <strong className="text-ink">
+              {formatPercent(validatedSummary.pointPercentage)}
+            </strong>{" "}
+            ({validatedSummary.totalPoints}/
+            {validatedSummary.maxPossiblePoints})
+            {pointsPercentageDelta !== null
+              ? ` | Selisih ${formatSignedDelta(pointsPercentageDelta)} poin %`
+              : ""}
+          </span>
+        </div>
+      ) : null}
     </div>
   );
 }

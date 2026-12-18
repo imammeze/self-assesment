@@ -6,7 +6,7 @@ import {
   PERIOD_STATUS_LABELS,
   SCORE_SOURCE_LABELS,
 } from "@/lib/labels";
-import { formatDateWib, formatScore } from "@/lib/format";
+import { formatDateWib, formatScore, formatSignedDelta } from "@/lib/format";
 import {
   getAdminDashboardData,
   getAuditeeDashboardData,
@@ -199,7 +199,141 @@ export default async function DashboardPage({ searchParams }: PageProps) {
                 <h2 className="font-serif text-[18px] font-semibold text-ink">
                   Distribusi Status & Poin Temuan (Terpisah dari Skor Jawaban)
                 </h2>
-                <FindingDistributionBars summary={data.findingSummary} />
+                <FindingDistributionBars
+                  summary={data.findingSummary}
+                  selfSummary={data.selfFindingSummary}
+                  validatedSummary={data.validatedFindingSummary}
+                />
+              </div>
+            </section>
+
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div>
+                  <h2 className="font-serif text-[20px] font-semibold text-ink">
+                    Perbandingan Skor Sebelum dan Setelah Audit (
+                    {data.selectedStandardCode})
+                  </h2>
+                  <p className="text-[13px] text-ink-soft">
+                    Skor Setelah Audit dihitung hanya dari butir yang sudah
+                    divalidasi auditor, dengan penanda progres butir
+                    tervalidasi per departemen.
+                  </p>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-panel border border-line bg-surface">
+                <table className="w-full border-collapse text-left text-[14px] tabular-nums">
+                  <thead>
+                    <tr className="border-b border-line bg-paper text-[13px] font-semibold text-ink-soft">
+                      <th scope="col" className="px-3 py-2.5">
+                        Departemen
+                      </th>
+                      <th scope="col" className="px-3 py-2.5 w-36">
+                        Validasi Auditor
+                      </th>
+                      <th scope="col" className="px-3 py-2.5 text-right w-40">
+                        Sebelum Audit (Self)
+                      </th>
+                      <th scope="col" className="px-3 py-2.5 text-right w-44">
+                        Setelah Audit (Validasi)
+                      </th>
+                      <th scope="col" className="px-3 py-2.5 text-right w-28">
+                        Selisih
+                      </th>
+                      <th scope="col" className="px-3 py-2.5 w-36">
+                        Status
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {data.departments.map((dept) => {
+                      const canOpen =
+                        !accessibleAssessmentIds ||
+                        accessibleAssessmentIds.includes(dept.assessmentId);
+                      const deltaClass =
+                        dept.overallDelta === null ||
+                        Math.abs(dept.overallDelta) < 0.005
+                          ? "text-ink-soft"
+                          : dept.overallDelta > 0
+                            ? "text-success-text"
+                            : "text-danger";
+
+                      return (
+                        <tr key={dept.id} className="hover:bg-paper/60">
+                          <th
+                            scope="row"
+                            className="px-3 py-2.5 font-semibold text-ink"
+                          >
+                            {canOpen ? (
+                              <Link
+                                href={`/assessments/${dept.assessmentId}`}
+                                className="hover:text-accent hover:underline"
+                              >
+                                {dept.code} - {dept.name}
+                              </Link>
+                            ) : (
+                              <span>
+                                {dept.code} - {dept.name}
+                              </span>
+                            )}
+                          </th>
+                          <td className="px-3 py-2.5 text-ink">
+                            {dept.validatedCount}/{dept.applicableCount} butir
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-semibold text-ink">
+                            {formatScore(dept.selfOverallScore)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-semibold text-ink">
+                            {formatScore(dept.validatedOverallScore)}
+                          </td>
+                          <td
+                            className={`px-3 py-2.5 text-right font-semibold ${deltaClass}`}
+                          >
+                            {formatSignedDelta(dept.overallDelta)}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <NeutralMark emphasized={dept.status === "COMPLETED"}>
+                              {ASSESSMENT_STATUS_LABELS[dept.status]}
+                            </NeutralMark>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr className="border-t-2 border-line-strong bg-paper font-semibold text-ink">
+                      <th scope="row" className="px-3 py-2.5">
+                        Rata-rata Lintas Departemen
+                      </th>
+                      <td className="px-3 py-2.5">
+                        {data.totalValidatedCount}/{data.totalApplicableCount}{" "}
+                        butir
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        {formatScore(data.overallCrossDepartmentSelfScore)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right text-accent">
+                        {formatScore(data.overallCrossDepartmentValidatedScore)}
+                      </td>
+                      <td
+                        className={`px-3 py-2.5 text-right ${
+                          data.overallCrossDepartmentDelta === null ||
+                          Math.abs(data.overallCrossDepartmentDelta) < 0.005
+                            ? "text-ink-soft"
+                            : data.overallCrossDepartmentDelta > 0
+                              ? "text-success-text"
+                              : "text-danger"
+                        }`}
+                      >
+                        {formatSignedDelta(data.overallCrossDepartmentDelta)}
+                      </td>
+                      <td className="px-3 py-2.5 text-[12px] font-normal text-ink-soft">
+                        -
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
               </div>
             </section>
 
@@ -211,6 +345,8 @@ export default async function DashboardPage({ searchParams }: PageProps) {
               standardId={data.selectedStandardId}
               standardCode={data.selectedStandardCode}
               initialCategoryRadar={data.categoryRadar}
+              initialSelfCategoryRadar={data.selfCategoryRadar}
+              initialValidatedCategoryRadar={data.validatedCategoryRadar}
               initialFindingByDepartment={data.findingByDepartment}
             />
           </>

@@ -11,21 +11,25 @@ import {
 import { resolveOrgUnitPathNames } from "@/modules/organization";
 import { syncExpiredOpenPeriods } from "@/modules/periods";
 import {
+  DEFAULT_FINDING_POINTS,
+  type AssessmentStatusKey,
+  type FindingFollowUpStatusKey,
+  type FindingStatusKey,
+} from "@/lib/labels";
+import {
   calculateCrossDepartmentCategoryAverages,
   calculateCrossDepartmentScore,
   calculateFindingPointsSummary,
+  calculateScoreDelta,
+  calculateStandardScoreComparison,
   calculateStandardScores,
   createEmptyFindingStatusCounts,
   resolveEffectiveQuestionFindingStatus,
+  resolveQuestionFindingPointInput,
   type CategoryComplianceAverage,
   type FindingPointInput,
   type ScoreSource,
 } from "@/modules/scoring";
-import type {
-  AssessmentStatusKey,
-  FindingFollowUpStatusKey,
-  FindingStatusKey,
-} from "@/lib/labels";
 
 export interface HeatmapCell {
   departmentId: string;
@@ -47,6 +51,20 @@ export interface DepartmentFindingStatusCounts {
   counts: Record<FindingStatusKey, number>;
 }
 
+export interface AdminDepartmentSummary {
+  id: string;
+  code: string;
+  name: string;
+  assessmentId: string;
+  overallScore: number | null;
+  selfOverallScore: number | null;
+  validatedOverallScore: number | null;
+  overallDelta: number | null;
+  validatedCount: number;
+  applicableCount: number;
+  status: AssessmentStatusKey;
+}
+
 export interface AdminLiveChartsPayload {
   periodId: string | null;
   periodName: string | null;
@@ -55,8 +73,16 @@ export interface AdminLiveChartsPayload {
   standardCode: string | null;
   standardName: string | null;
   overallCrossDepartmentScore: number | null;
+  overallCrossDepartmentSelfScore: number | null;
+  overallCrossDepartmentValidatedScore: number | null;
+  overallCrossDepartmentDelta: number | null;
   categoryRadar: CategoryComplianceAverage[];
+  selfCategoryRadar: CategoryComplianceAverage[];
+  validatedCategoryRadar: CategoryComplianceAverage[];
   findingByDepartment: DepartmentFindingStatusCounts[];
+  findingSummary: ReturnType<typeof calculateFindingPointsSummary>;
+  selfFindingSummary: ReturnType<typeof calculateFindingPointsSummary>;
+  validatedFindingSummary: ReturnType<typeof calculateFindingPointsSummary>;
   updatedAt: string;
 }
 
@@ -71,18 +97,18 @@ export interface AdminDashboardData {
   selectedStandardName: string | null;
   scoreSource: ScoreSource;
   overallCrossDepartmentScore: number | null;
+  overallCrossDepartmentSelfScore: number | null;
+  overallCrossDepartmentValidatedScore: number | null;
+  overallCrossDepartmentDelta: number | null;
+  totalValidatedCount: number;
+  totalApplicableCount: number;
   categories: Array<{ code: string; name: string }>;
-  departments: Array<{
-    id: string;
-    code: string;
-    name: string;
-    assessmentId: string;
-    overallScore: number | null;
-    status: AssessmentStatusKey;
-  }>;
+  departments: AdminDepartmentSummary[];
   cells: HeatmapCell[];
   lowestCells: HeatmapCell[];
   categoryRadar: CategoryComplianceAverage[];
+  selfCategoryRadar: CategoryComplianceAverage[];
+  validatedCategoryRadar: CategoryComplianceAverage[];
   findingByDepartment: DepartmentFindingStatusCounts[];
   periodTrend: Array<{
     periodId: string;
@@ -90,6 +116,8 @@ export interface AdminDashboardData {
     overallScore: number | null;
   }>;
   findingSummary: ReturnType<typeof calculateFindingPointsSummary>;
+  selfFindingSummary: ReturnType<typeof calculateFindingPointsSummary>;
+  validatedFindingSummary: ReturnType<typeof calculateFindingPointsSummary>;
   overdueFindings: Array<{
     id: string;
     assessmentId: string;
@@ -137,16 +165,40 @@ async function fetchAdminPeriodAssessments(periodId: string, standardId: string)
   });
 }
 
+interface FindingPointLegend {
+  pointByStatus: Record<FindingStatusKey, number>;
+  maxPoint: number;
+}
+
+async function loadFindingPointLegend(): Promise<FindingPointLegend> {
+  const configs = await db.findingStatusConfig.findMany({
+    select: { code: true, point: true },
+  });
+  const pointByStatus: Record<FindingStatusKey, number> = {
+    ...DEFAULT_FINDING_POINTS,
+  };
+  for (const cfg of configs) {
+    pointByStatus[cfg.code] = cfg.point;
+  }
+  const maxPoint = Math.max(1, ...Object.values(pointByStatus));
+  return { pointByStatus, maxPoint };
+}
+
 function buildAdminAssessmentMetrics(
-  assessments: Awaited<ReturnType<typeof fetchAdminPeriodAssessments>>
+  assessments: Awaited<ReturnType<typeof fetchAdminPeriodAssessments>>,
+  legend: FindingPointLegend
 ) {
   const categoryMap = new Map<
     string,
     { code: string; name: string; order: number }
   >();
   const cells: HeatmapCell[] = [];
-  const departments: AdminDashboardData["departments"] = [];
+  const selfCategoryCells: Array<{ categoryCode: string; score: number | null }> = [];
+  const validatedCategoryCells: Array<{ categoryCode: string; score: number | null }> = [];
+  const departments: AdminDepartmentSummary[] = [];
   const findingInputs: FindingPointInput[] = [];
+  const selfFindingInputs: FindingPointInput[] = [];
+  const validatedFindingInputs: FindingPointInput[] = [];
   const findingByDepartment: DepartmentFindingStatusCounts[] = [];
   const sourceCollector = new Set<ScoreSource>();
 
@@ -163,10 +215,36 @@ function buildAdminAssessmentMetrics(
       }
       const maxOpt = q.options.reduce((acc, o) => Math.max(acc, o.score), 0);
       const ans = q.answer;
+
+      const findingInput = resolveQuestionFindingPointInput({
+        officialStatusCode: ans?.finding?.statusConfig.code ?? null,
+        officialPoint: ans?.finding?.pointSnapshot ?? null,
+        selfStatusCode: ans?.selfFindingStatusCode ?? null,
+        isNa: ans?.isNa ?? false,
+        naApproved: ans?.naApproved ?? null,
+        pointByStatus: legend.pointByStatus,
+      });
+      if (findingInput) {
+        findingInputs.push(findingInput);
+      }
+
+      const selfFindingInput = resolveQuestionFindingPointInput({
+        officialStatusCode: null,
+        officialPoint: null,
+        selfStatusCode: ans?.selfFindingStatusCode ?? null,
+        isNa: ans?.isNa ?? false,
+        naApproved: ans?.naApproved ?? null,
+        pointByStatus: legend.pointByStatus,
+      });
+      if (selfFindingInput) {
+        selfFindingInputs.push(selfFindingInput);
+      }
+
       if (ans?.finding) {
-        findingInputs.push({
+        validatedFindingInputs.push({
           statusCode: ans.finding.statusConfig.code,
           point: ans.finding.pointSnapshot,
+          source: "VALIDATED",
         });
       }
 
@@ -194,6 +272,7 @@ function buildAdminAssessmentMetrics(
     });
 
     const stdScore = calculateStandardScores(scoreInputs);
+    const comparison = calculateStandardScoreComparison(scoreInputs);
     if (stdScore.scoreSource !== "NONE") {
       sourceCollector.add(stdScore.scoreSource);
     }
@@ -204,8 +283,24 @@ function buildAdminAssessmentMetrics(
       name: asm.orgUnit.name,
       assessmentId: asm.id,
       overallScore: stdScore.overallScore,
+      selfOverallScore: comparison.selfOverallScore,
+      validatedOverallScore: comparison.validatedOverallScore,
+      overallDelta: comparison.overallDelta,
+      validatedCount: comparison.validatedCount,
+      applicableCount: comparison.applicableCount,
       status: asm.status,
     });
+
+    for (const cmpCat of comparison.categories) {
+      selfCategoryCells.push({
+        categoryCode: cmpCat.categoryCode,
+        score: cmpCat.selfScore,
+      });
+      validatedCategoryCells.push({
+        categoryCode: cmpCat.categoryCode,
+        score: cmpCat.validatedScore,
+      });
+    }
 
     findingByDepartment.push({
       departmentId: asm.orgUnit.id,
@@ -266,8 +361,34 @@ function buildAdminAssessmentMetrics(
   const overallCrossDepartmentScore = calculateCrossDepartmentScore(
     departments.map((d) => d.overallScore)
   );
+  const overallCrossDepartmentSelfScore = calculateCrossDepartmentScore(
+    departments.map((d) => d.selfOverallScore)
+  );
+  const overallCrossDepartmentValidatedScore = calculateCrossDepartmentScore(
+    departments.map((d) => d.validatedOverallScore)
+  );
+  const overallCrossDepartmentDelta = calculateScoreDelta(
+    overallCrossDepartmentSelfScore,
+    overallCrossDepartmentValidatedScore
+  );
+  const totalValidatedCount = departments.reduce(
+    (sum, d) => sum + d.validatedCount,
+    0
+  );
+  const totalApplicableCount = departments.reduce(
+    (sum, d) => sum + d.applicableCount,
+    0
+  );
 
   const categoryRadar = calculateCrossDepartmentCategoryAverages(categories, cells);
+  const selfCategoryRadar = calculateCrossDepartmentCategoryAverages(
+    categories,
+    selfCategoryCells
+  );
+  const validatedCategoryRadar = calculateCrossDepartmentCategoryAverages(
+    categories,
+    validatedCategoryCells
+  );
 
   let scoreSource: ScoreSource = "NONE";
   if (
@@ -287,10 +408,25 @@ function buildAdminAssessmentMetrics(
     cells,
     lowestCells,
     categoryRadar,
+    selfCategoryRadar,
+    validatedCategoryRadar,
     findingByDepartment,
     overallCrossDepartmentScore,
+    overallCrossDepartmentSelfScore,
+    overallCrossDepartmentValidatedScore,
+    overallCrossDepartmentDelta,
+    totalValidatedCount,
+    totalApplicableCount,
     scoreSource,
-    findingSummary: calculateFindingPointsSummary(findingInputs),
+    findingSummary: calculateFindingPointsSummary(findingInputs, legend.maxPoint),
+    selfFindingSummary: calculateFindingPointsSummary(
+      selfFindingInputs,
+      legend.maxPoint
+    ),
+    validatedFindingSummary: calculateFindingPointsSummary(
+      validatedFindingInputs,
+      legend.maxPoint
+    ),
   };
 }
 
@@ -304,7 +440,7 @@ export async function getAdminLiveChartsData(
 
   await syncExpiredOpenPeriods();
 
-  const [periods, standards] = await Promise.all([
+  const [periods, standards, legend] = await Promise.all([
     db.period.findMany({
       where: { status: { in: ["OPEN", "CLOSED"] } },
       orderBy: [{ year: "desc" }, { startDate: "desc" }],
@@ -320,6 +456,7 @@ export async function getAdminLiveChartsData(
       orderBy: { code: "asc" },
       select: { id: true, code: true, name: true },
     }),
+    loadFindingPointLegend(),
   ]);
 
   const selectedPeriod =
@@ -333,6 +470,8 @@ export async function getAdminLiveChartsData(
     standards[0] ??
     null;
 
+  const emptySummary = calculateFindingPointsSummary([], legend.maxPoint);
+
   if (!selectedPeriod || !selectedStandard) {
     return {
       periodId: selectedPeriod?.id ?? null,
@@ -342,8 +481,16 @@ export async function getAdminLiveChartsData(
       standardCode: selectedStandard?.code ?? null,
       standardName: selectedStandard?.name ?? null,
       overallCrossDepartmentScore: null,
+      overallCrossDepartmentSelfScore: null,
+      overallCrossDepartmentValidatedScore: null,
+      overallCrossDepartmentDelta: null,
       categoryRadar: [],
+      selfCategoryRadar: [],
+      validatedCategoryRadar: [],
       findingByDepartment: [],
+      findingSummary: emptySummary,
+      selfFindingSummary: emptySummary,
+      validatedFindingSummary: emptySummary,
       updatedAt: new Date().toISOString(),
     };
   }
@@ -352,7 +499,7 @@ export async function getAdminLiveChartsData(
     selectedPeriod.id,
     selectedStandard.id
   );
-  const metrics = buildAdminAssessmentMetrics(assessments);
+  const metrics = buildAdminAssessmentMetrics(assessments, legend);
 
   return {
     periodId: selectedPeriod.id,
@@ -362,8 +509,17 @@ export async function getAdminLiveChartsData(
     standardCode: selectedStandard.code,
     standardName: selectedStandard.name,
     overallCrossDepartmentScore: metrics.overallCrossDepartmentScore,
+    overallCrossDepartmentSelfScore: metrics.overallCrossDepartmentSelfScore,
+    overallCrossDepartmentValidatedScore:
+      metrics.overallCrossDepartmentValidatedScore,
+    overallCrossDepartmentDelta: metrics.overallCrossDepartmentDelta,
     categoryRadar: metrics.categoryRadar,
+    selfCategoryRadar: metrics.selfCategoryRadar,
+    validatedCategoryRadar: metrics.validatedCategoryRadar,
     findingByDepartment: metrics.findingByDepartment,
+    findingSummary: metrics.findingSummary,
+    selfFindingSummary: metrics.selfFindingSummary,
+    validatedFindingSummary: metrics.validatedFindingSummary,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -378,7 +534,7 @@ export async function getAdminDashboardData(
 
   await syncExpiredOpenPeriods();
 
-  const [periods, standards] = await Promise.all([
+  const [periods, standards, legend] = await Promise.all([
     db.period.findMany({
       where: { status: { in: ["OPEN", "CLOSED"] } },
       orderBy: [{ year: "desc" }, { startDate: "desc" }],
@@ -395,6 +551,7 @@ export async function getAdminDashboardData(
       orderBy: { code: "asc" },
       select: { id: true, code: true, name: true },
     }),
+    loadFindingPointLegend(),
   ]);
 
   const selectedPeriod =
@@ -408,7 +565,7 @@ export async function getAdminDashboardData(
     standards[0] ??
     null;
 
-  const emptySummary = calculateFindingPointsSummary([]);
+  const emptySummary = calculateFindingPointsSummary([], legend.maxPoint);
 
   if (!selectedPeriod || !selectedStandard) {
     return {
@@ -422,14 +579,23 @@ export async function getAdminDashboardData(
       selectedStandardName: selectedStandard?.name ?? null,
       scoreSource: "NONE",
       overallCrossDepartmentScore: null,
+      overallCrossDepartmentSelfScore: null,
+      overallCrossDepartmentValidatedScore: null,
+      overallCrossDepartmentDelta: null,
+      totalValidatedCount: 0,
+      totalApplicableCount: 0,
       categories: [],
       departments: [],
       cells: [],
       lowestCells: [],
       categoryRadar: [],
+      selfCategoryRadar: [],
+      validatedCategoryRadar: [],
       findingByDepartment: [],
       periodTrend: [],
       findingSummary: emptySummary,
+      selfFindingSummary: emptySummary,
+      validatedFindingSummary: emptySummary,
       overdueFindings: [],
     };
   }
@@ -444,11 +610,20 @@ export async function getAdminDashboardData(
     cells,
     lowestCells,
     categoryRadar,
+    selfCategoryRadar,
+    validatedCategoryRadar,
     findingByDepartment,
     overallCrossDepartmentScore,
+    overallCrossDepartmentSelfScore,
+    overallCrossDepartmentValidatedScore,
+    overallCrossDepartmentDelta,
+    totalValidatedCount,
+    totalApplicableCount,
     scoreSource,
     findingSummary,
-  } = buildAdminAssessmentMetrics(assessments);
+    selfFindingSummary,
+    validatedFindingSummary,
+  } = buildAdminAssessmentMetrics(assessments, legend);
 
   // Tren lintas periode untuk standar terpilih (maks 6 periode terakhir)
   const trendPeriods = periods.slice(0, 6).reverse();
@@ -551,27 +726,49 @@ export async function getAdminDashboardData(
     selectedStandardName: selectedStandard.name,
     scoreSource,
     overallCrossDepartmentScore,
+    overallCrossDepartmentSelfScore,
+    overallCrossDepartmentValidatedScore,
+    overallCrossDepartmentDelta,
+    totalValidatedCount,
+    totalApplicableCount,
     categories,
     departments,
     cells,
     lowestCells,
     categoryRadar,
+    selfCategoryRadar,
+    validatedCategoryRadar,
     findingByDepartment,
     periodTrend,
     findingSummary,
+    selfFindingSummary,
+    validatedFindingSummary,
     overdueFindings,
   };
 }
 
 export interface AuditeeAssessmentResultSummary {
   overallScore: number | null;
+  selfOverallScore: number | null;
+  validatedOverallScore: number | null;
+  overallDelta: number | null;
+  validatedCount: number;
+  applicableCount: number;
   scoreSource: ScoreSource;
   categories: Array<{
     categoryCode: string;
     categoryName: string;
     score: number | null;
+    selfScore: number | null;
+    validatedScore: number | null;
+    delta: number | null;
+    validatedCount: number;
+    applicableCount: number;
   }>;
   findingCounts: Record<FindingStatusKey, number>;
+  findingSource: ScoreSource;
+  officialFindingCount: number;
+  selfFindingCount: number;
 }
 
 const AUDITEE_ASSESSMENT_INCLUDE = {
@@ -679,6 +876,8 @@ function formatAuditeeSession(user: SessionUser, asm: AuditeeAssessmentRow) {
   let resultSummary: AuditeeAssessmentResultSummary | null = null;
   if (access.canSeeResultSummary) {
     const findingCounts = createEmptyFindingStatusCounts();
+    let officialFindingCount = 0;
+    let selfFindingCount = 0;
     const scoreInputs = sortedQuestions.map((q) => {
       const ans = q.answer;
       const effectiveStatus = resolveEffectiveQuestionFindingStatus({
@@ -689,6 +888,11 @@ function formatAuditeeSession(user: SessionUser, asm: AuditeeAssessmentRow) {
       });
       if (effectiveStatus !== null) {
         findingCounts[effectiveStatus] += 1;
+        if (ans?.finding) {
+          officialFindingCount += 1;
+        } else {
+          selfFindingCount += 1;
+        }
       }
       return {
         categoryCode: q.categoryCode,
@@ -704,15 +908,45 @@ function formatAuditeeSession(user: SessionUser, asm: AuditeeAssessmentRow) {
     });
 
     const stdScore = calculateStandardScores(scoreInputs);
+    const comparison = calculateStandardScoreComparison(scoreInputs);
+    const comparisonByCode = new Map(
+      comparison.categories.map((cat) => [cat.categoryCode, cat])
+    );
+
+    let findingSource: ScoreSource = "NONE";
+    if (officialFindingCount > 0 && selfFindingCount > 0) {
+      findingSource = "MIXED";
+    } else if (officialFindingCount > 0) {
+      findingSource = "VALIDATED";
+    } else if (selfFindingCount > 0) {
+      findingSource = "SELF";
+    }
+
     resultSummary = {
       overallScore: stdScore.overallScore,
+      selfOverallScore: comparison.selfOverallScore,
+      validatedOverallScore: comparison.validatedOverallScore,
+      overallDelta: comparison.overallDelta,
+      validatedCount: comparison.validatedCount,
+      applicableCount: comparison.applicableCount,
       scoreSource: stdScore.scoreSource,
-      categories: stdScore.categories.map((cat) => ({
-        categoryCode: cat.categoryCode,
-        categoryName: cat.categoryName,
-        score: cat.score,
-      })),
+      categories: stdScore.categories.map((cat) => {
+        const cmp = comparisonByCode.get(cat.categoryCode);
+        return {
+          categoryCode: cat.categoryCode,
+          categoryName: cat.categoryName,
+          score: cat.score,
+          selfScore: cmp?.selfScore ?? null,
+          validatedScore: cmp?.validatedScore ?? null,
+          delta: cmp?.delta ?? null,
+          validatedCount: cmp?.validatedCount ?? 0,
+          applicableCount: cmp?.applicableCount ?? 0,
+        };
+      }),
       findingCounts,
+      findingSource,
+      officialFindingCount,
+      selfFindingCount,
     };
   }
 
