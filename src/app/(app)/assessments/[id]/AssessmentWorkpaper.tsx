@@ -1047,7 +1047,7 @@ function QuestionWorkpaperRow({
       <div
         className={
           canReview
-            ? "grid gap-5 lg:grid-cols-2"
+            ? "grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] items-start"
             : "space-y-4"
         }
       >
@@ -1279,13 +1279,13 @@ function QuestionWorkpaperRow({
               </Field>
             </>
           ) : (
-            <div className="space-y-3 rounded-control border border-line bg-paper p-3.5">
+            <div className="space-y-3 rounded-control border border-line bg-paper p-4">
               <div>
                 <p className="text-[12px] font-semibold text-ink-soft">
                   Jawaban Auditee
                 </p>
                 {ans?.isNa ? (
-                  <p className="mt-1 text-[14px] font-semibold text-ink">
+                  <p className="mt-1.5 text-[14px] font-semibold text-ink">
                     Diajukan N/A. Alasan: {ans.naReason ?? "-"}
                     {ans.naApproved === true
                       ? " (Disetujui auditor)"
@@ -1300,20 +1300,20 @@ function QuestionWorkpaperRow({
                     );
                     if (!chosen) {
                       return (
-                        <p className="mt-1 text-[14px] text-ink-soft">
+                        <p className="mt-1.5 text-[14px] text-ink-soft">
                           Belum dijawab.
                         </p>
                       );
                     }
                     return (
-                      <p className="mt-1 text-[14px] text-ink">
+                      <div className="mt-1.5 flex items-start gap-2.5 text-[14px] text-ink">
                         {canSeeOptionScores && chosen.score !== null ? (
-                          <span className="mr-2 inline-block rounded-control border border-line-strong bg-surface px-1.5 py-0.5 text-[12px] font-semibold tabular-nums">
+                          <span className="shrink-0 rounded-control border border-line-strong bg-surface px-2 py-0.5 text-[12px] font-semibold tabular-nums">
                             Nilai self: {chosen.score}
                           </span>
                         ) : null}
-                        {chosen.label}
-                      </p>
+                        <span className="leading-snug">{chosen.label}</span>
+                      </div>
                     );
                   })()
                 )}
@@ -1321,7 +1321,7 @@ function QuestionWorkpaperRow({
 
               {ans?.validatedOptionId &&
               ans.validatedOptionId !== ans.selfOptionId ? (
-                <div className="border-t border-line pt-2">
+                <div className="border-t border-line pt-2.5">
                   <p className="text-[12px] font-semibold text-accent">
                     Jawaban Tervalidasi Auditor
                   </p>
@@ -1330,21 +1330,21 @@ function QuestionWorkpaperRow({
                       (o) => o.id === ans.validatedOptionId
                     );
                     return valOpt ? (
-                      <p className="mt-0.5 text-[14px] text-ink">
+                      <div className="mt-1.5 flex items-start gap-2.5 text-[14px] text-ink">
                         {canSeeOptionScores && valOpt.score !== null ? (
-                          <span className="mr-2 inline-block rounded-control border border-accent bg-heat-0 px-1.5 py-0.5 text-[12px] font-semibold text-accent tabular-nums">
+                          <span className="shrink-0 rounded-control border border-accent bg-heat-0 px-2 py-0.5 text-[12px] font-semibold text-accent tabular-nums">
                             Nilai validasi: {valOpt.score}
                           </span>
                         ) : null}
-                        {valOpt.label}
-                      </p>
+                        <span className="leading-snug">{valOpt.label}</span>
+                      </div>
                     ) : null;
                   })()}
                 </div>
               ) : null}
 
               {!ans?.isNa && ans?.selfFindingStatusCode ? (
-                <div className="border-t border-line pt-2">
+                <div className="border-t border-line pt-2.5">
                   <p className="text-[12px] font-semibold text-ink-soft">
                     Usulan status temuan Auditee
                   </p>
@@ -1353,7 +1353,7 @@ function QuestionWorkpaperRow({
                       (c) => c.code === ans.selfFindingStatusCode
                     );
                     return (
-                      <div className="mt-1">
+                      <div className="mt-1.5">
                         <FindingStatusMark
                           code={ans.selfFindingStatusCode}
                           label={
@@ -1371,40 +1371,58 @@ function QuestionWorkpaperRow({
               {!ans?.isNa &&
               requiresSelfMitigationPlan(ans?.selfFindingStatusCode) &&
               (ans?.selfMitigationPlan || ans?.selfNcaDate || ans?.selfDueDate) ? (
-                <div className="border-t border-line pt-2 space-y-1.5 text-[13px]">
+                <div className="border-t border-line pt-2.5 space-y-2 text-[13px]">
                   <p className="text-[12px] font-semibold text-ink-soft">
                     Rencana Tindak Lanjut Temuan (Auditee)
                   </p>
-                  <p className="text-ink whitespace-pre-wrap">
-                    <span className="font-semibold">Mitigation Plan:</span>{" "}
-                    {ans.selfMitigationPlan ?? "-"}
-                  </p>
-                  <p className="text-ink-soft tabular-nums">
-                    <span className="font-semibold text-ink">Date NCA:</span>{" "}
-                    {ans.selfNcaDate
-                      ? formatDateWib(`${ans.selfNcaDate}T00:00:00.000Z`)
-                      : "-"}{" "}
-                    | <span className="font-semibold text-ink">Due Date:</span>{" "}
-                    {ans.selfDueDate
-                      ? formatDateWib(`${ans.selfDueDate}T00:00:00.000Z`)
-                      : "-"}
-                  </p>
+                  <div className="rounded-control border border-line bg-surface px-3 py-2 space-y-2">
+                    <div>
+                      <span className="block text-[11px] font-semibold text-ink-soft">
+                        Mitigation Plan
+                      </span>
+                      <p className="text-ink whitespace-pre-wrap leading-snug">
+                        {ans.selfMitigationPlan ?? "-"}
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 border-t border-line pt-2 tabular-nums">
+                      <div>
+                        <span className="block text-[11px] font-semibold text-ink-soft">
+                          Date NCA
+                        </span>
+                        <span className="text-ink">
+                          {ans.selfNcaDate
+                            ? formatDateWib(`${ans.selfNcaDate}T00:00:00.000Z`)
+                            : "-"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-[11px] font-semibold text-ink-soft">
+                          Due Date
+                        </span>
+                        <span className="text-ink">
+                          {ans.selfDueDate
+                            ? formatDateWib(`${ans.selfDueDate}T00:00:00.000Z`)
+                            : "-"}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               ) : null}
 
               {ans?.currentCondition ? (
-                <div className="border-t border-line pt-2">
+                <div className="border-t border-line pt-2.5">
                   <p className="text-[12px] font-semibold text-ink-soft">
                     Kondisi saat ini
                   </p>
-                  <p className="mt-0.5 text-[14px] text-ink whitespace-pre-wrap">
+                  <p className="mt-1 text-[14px] text-ink whitespace-pre-wrap leading-snug">
                     {ans.currentCondition}
                   </p>
                 </div>
               ) : null}
 
               {ans?.reviewDecision && !canReview ? (
-                <div className="border-t border-line pt-2 text-[13px]">
+                <div className="border-t border-line pt-2.5 text-[13px]">
                   <p className="font-semibold text-ink">
                     Keputusan auditor: {REVIEW_DECISION_LABELS[ans.reviewDecision]}
                   </p>
@@ -1416,80 +1434,65 @@ function QuestionWorkpaperRow({
             </div>
           )}
 
-          {!canReview ? (
-            <EvidenceSection
-              evidences={evidences}
-              evidenceGuidance={question.evidenceGuidance}
-              canAnswer={canAnswer}
-              canReview={false}
-              canDownloadEvidence={canDownloadEvidence}
-              isSaving={isSaving}
-              showFileForm={showFileForm}
-              setShowFileForm={setShowFileForm}
-              fileDesc={fileDesc}
-              setFileDesc={setFileDesc}
-              setFileToUpload={setFileToUpload}
-              onUploadFile={handleUploadFile}
-              showLinkForm={showLinkForm}
-              setShowLinkForm={setShowLinkForm}
-              linkUrl={linkUrl}
-              setLinkUrl={setLinkUrl}
-              linkDesc={linkDesc}
-              setLinkDesc={setLinkDesc}
-              onAddLink={handleAddLink}
-              onDelete={handleDeleteEvidence}
-              onRejectToggle={() => undefined}
-            />
-          ) : null}
+          <EvidenceSection
+            evidences={evidences}
+            evidenceGuidance={question.evidenceGuidance}
+            canAnswer={canAnswer}
+            canReview={canReview}
+            canDownloadEvidence={canDownloadEvidence}
+            isSaving={isSaving}
+            showFileForm={canReview ? false : showFileForm}
+            setShowFileForm={canReview ? () => undefined : setShowFileForm}
+            fileDesc={canReview ? "" : fileDesc}
+            setFileDesc={canReview ? () => undefined : setFileDesc}
+            setFileToUpload={canReview ? () => undefined : setFileToUpload}
+            onUploadFile={
+              canReview ? (e) => e.preventDefault() : handleUploadFile
+            }
+            showLinkForm={canReview ? false : showLinkForm}
+            setShowLinkForm={canReview ? () => undefined : setShowLinkForm}
+            linkUrl={canReview ? "" : linkUrl}
+            setLinkUrl={canReview ? () => undefined : setLinkUrl}
+            linkDesc={canReview ? "" : linkDesc}
+            setLinkDesc={canReview ? () => undefined : setLinkDesc}
+            onAddLink={canReview ? (e) => e.preventDefault() : handleAddLink}
+            onDelete={canReview ? () => undefined : handleDeleteEvidence}
+            onRejectToggle={
+              canReview
+                ? (evId, reject, note) => {
+                    setRowError(null);
+                    startSave(async () => {
+                      const res = await rejectEvidenceAction({
+                        evidenceId: evId,
+                        isRejected: reject,
+                        rejectionNote: note,
+                      });
+                      if (!res.ok) {
+                        setRowError(res.error);
+                        return;
+                      }
+                      onMutated();
+                    });
+                  }
+                : () => undefined
+            }
+          />
         </div>
 
         {canReview ? (
-          <div className="space-y-4">
-            <EvidenceSection
-              evidences={evidences}
-              evidenceGuidance={question.evidenceGuidance}
-              canAnswer={false}
-              canReview={true}
-              canDownloadEvidence={canDownloadEvidence}
-              isSaving={isSaving}
-              showFileForm={false}
-              setShowFileForm={() => undefined}
-              fileDesc=""
-              setFileDesc={() => undefined}
-              setFileToUpload={() => undefined}
-              onUploadFile={(e) => e.preventDefault()}
-              showLinkForm={false}
-              setShowLinkForm={() => undefined}
-              linkUrl=""
-              setLinkUrl={() => undefined}
-              linkDesc=""
-              setLinkDesc={() => undefined}
-              onAddLink={(e) => e.preventDefault()}
-              onDelete={() => undefined}
-              onRejectToggle={(evId, reject, note) => {
-                setRowError(null);
-                startSave(async () => {
-                  const res = await rejectEvidenceAction({
-                    evidenceId: evId,
-                    isRejected: reject,
-                    rejectionNote: note,
-                  });
-                  if (!res.ok) {
-                    setRowError(res.error);
-                    return;
-                  }
-                  onMutated();
-                });
-              }}
-            />
-
+          <div>
             <form
               onSubmit={handleSaveReview}
-              className="space-y-3 rounded-control border border-line-strong bg-paper p-3.5"
+              className="space-y-3.5 rounded-control border border-line-strong bg-paper p-4"
             >
-              <p className="text-[13px] font-semibold text-ink">
-                Panel Keputusan Auditor (Bobot: {question.weight})
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
+                <p className="text-[13px] font-semibold text-ink">
+                  Panel Keputusan Auditor
+                </p>
+                <span className="rounded-control border border-line bg-surface px-2 py-0.5 text-[12px] font-semibold text-ink-soft tabular-nums">
+                  Bobot: {question.weight}
+                </span>
+              </div>
 
               {ans?.isNa ? (
                 <Field
@@ -1585,11 +1588,19 @@ function QuestionWorkpaperRow({
                     onChange={(e) => setFindingStatusCode(e.target.value)}
                   >
                     <option value="">Belum ditetapkan</option>
-                    {findingCriteria.map((c) => (
-                      <option key={c.code} value={c.code}>
-                        {c.point} - {c.label} ({FINDING_STATUS_LABELS[c.code]})
-                      </option>
-                    ))}
+                    {findingCriteria.map((c) => {
+                      const stdLabel = FINDING_STATUS_LABELS[c.code];
+                      const optionLabel =
+                        c.label.trim().toLowerCase() ===
+                        stdLabel.trim().toLowerCase()
+                          ? `${c.point} - ${c.label}`
+                          : `${c.point} - ${c.label} (${stdLabel})`;
+                      return (
+                        <option key={c.code} value={c.code}>
+                          {optionLabel}
+                        </option>
+                      );
+                    })}
                   </Select>
                 </Field>
 
