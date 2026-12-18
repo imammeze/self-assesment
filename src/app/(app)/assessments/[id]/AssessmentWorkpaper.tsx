@@ -109,9 +109,11 @@ function extractHost(url: string | null): string {
 export function AssessmentWorkpaper({
   detail,
   findingCriteria,
+  maxEvidenceFileSizeMb,
 }: {
   detail: AssessmentDetailView;
   findingCriteria: FindingCriterionRef[];
+  maxEvidenceFileSizeMb: number;
 }) {
   const router = useRouter();
   const [navOpenMobile, setNavOpenMobile] = useState(false);
@@ -674,6 +676,7 @@ export function AssessmentWorkpaper({
                       canReview={isAuditorReviewing}
                       canDownloadEvidence={detail.access.canDownloadEvidence}
                       canSeeOptionScores={detail.access.canSeeOptionScores}
+                      maxEvidenceFileSizeMb={maxEvidenceFileSizeMb}
                       findingCriteria={findingCriteria}
                       onMutated={() => router.refresh()}
                     />
@@ -762,6 +765,7 @@ function QuestionWorkpaperRow({
   canReview,
   canDownloadEvidence,
   canSeeOptionScores,
+  maxEvidenceFileSizeMb,
   findingCriteria,
   onMutated,
 }: {
@@ -771,6 +775,7 @@ function QuestionWorkpaperRow({
   canReview: boolean;
   canDownloadEvidence: boolean;
   canSeeOptionScores: boolean;
+  maxEvidenceFileSizeMb: number;
   findingCriteria: FindingCriterionRef[];
   onMutated: () => void;
 }) {
@@ -1437,6 +1442,7 @@ function QuestionWorkpaperRow({
           <EvidenceSection
             evidences={evidences}
             evidenceGuidance={question.evidenceGuidance}
+            maxEvidenceFileSizeMb={maxEvidenceFileSizeMb}
             canAnswer={canAnswer}
             canReview={canReview}
             canDownloadEvidence={canDownloadEvidence}
@@ -1678,6 +1684,7 @@ function QuestionWorkpaperRow({
 function EvidenceSection({
   evidences,
   evidenceGuidance,
+  maxEvidenceFileSizeMb,
   canAnswer,
   canReview,
   canDownloadEvidence,
@@ -1700,6 +1707,7 @@ function EvidenceSection({
 }: {
   evidences: SerializedEvidence[];
   evidenceGuidance: string | null;
+  maxEvidenceFileSizeMb: number;
   canAnswer: boolean;
   canReview: boolean;
   canDownloadEvidence: boolean;
@@ -1777,6 +1785,11 @@ function EvidenceSection({
             className="block w-full text-[13px] text-ink file:mr-3 file:rounded-control file:border file:border-line-strong file:bg-paper file:px-2.5 file:py-1 file:text-[12px] file:font-semibold"
             required
           />
+          <p className="text-[12px] text-ink-soft">
+            Maksimal ukuran berkas:{" "}
+            <strong className="text-ink">{maxEvidenceFileSizeMb} MB</strong>.
+            Format: PDF, PNG, JPG, WebP, Word, Excel, PowerPoint.
+          </p>
           <Input
             placeholder="Keterangan singkat berkas (opsional)"
             value={fileDesc}

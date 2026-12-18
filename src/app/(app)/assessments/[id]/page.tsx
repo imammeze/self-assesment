@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { requireAuth } from "@/lib/rbac";
 import { getAssessmentDetailForUser } from "@/modules/assessments";
+import { getMaxEvidenceFileSizeMb } from "@/modules/evidence";
 import { listFindingStatusConfigs } from "@/modules/standards";
 import { StateNotice } from "@/components/ui/StateNotice";
 import { AssessmentWorkpaper } from "./AssessmentWorkpaper";
@@ -13,9 +14,10 @@ export default async function AssessmentDetailPage({ params }: PageProps) {
   const user = await requireAuth();
   const { id } = await params;
 
-  const [detail, findingCriteria] = await Promise.all([
+  const [detail, findingCriteria, maxEvidenceFileSizeMb] = await Promise.all([
     getAssessmentDetailForUser(user, id),
     listFindingStatusConfigs(),
+    getMaxEvidenceFileSizeMb(),
   ]);
 
   if (!detail) {
@@ -39,6 +41,7 @@ export default async function AssessmentDetailPage({ params }: PageProps) {
   return (
     <AssessmentWorkpaper
       detail={detail}
+      maxEvidenceFileSizeMb={maxEvidenceFileSizeMb}
       findingCriteria={findingCriteria.map((c) => ({
         code: c.code,
         label: c.label,

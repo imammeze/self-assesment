@@ -20,6 +20,7 @@ import {
   findReusableEvidenceObject,
 } from "./dedup";
 import { isAllowedEvidenceExtension } from "./magic-bytes";
+import { getMaxEvidenceFileSizeMb } from "./queries";
 import { extractEvidenceFilePayload } from "./server-payload";
 
 const linkEvidenceSchema = z.object({
@@ -178,12 +179,8 @@ async function resolveOrStoreEvidenceObject(
 }
 
 async function getMaxEvidenceBytes(): Promise<number> {
-  const setting = await db.appSetting.findUnique({
-    where: { key: "evidence.maxFileSizeMb" },
-  });
-  const mb = Number(setting?.value ?? 20);
-  const clamped = Number.isFinite(mb) && mb > 0 && mb <= 100 ? mb : 20;
-  return clamped * 1024 * 1024;
+  const mb = await getMaxEvidenceFileSizeMb();
+  return mb * 1024 * 1024;
 }
 
 async function resolveQuestionAccess(assessmentQuestionId: string) {

@@ -688,13 +688,17 @@ export async function updateAppSettingAction(
     return fail(parsed.error.issues[0]?.message ?? "Pengaturan tidak valid.");
   }
 
-  if (
-    parsed.data.key === "findings.majorReAuditDays" ||
-    parsed.data.key === "evidence.maxFileSizeMb"
-  ) {
+  if (parsed.data.key === "findings.majorReAuditDays") {
     const num = Number(parsed.data.value);
     if (!Number.isInteger(num) || num < 1 || num > 365) {
       return fail("Nilai harus berupa bilangan bulat antara 1 sampai 365.");
+    }
+  }
+
+  if (parsed.data.key === "evidence.maxFileSizeMb") {
+    const num = Number(parsed.data.value);
+    if (!Number.isInteger(num) || num < 1 || num > 100) {
+      return fail("Batas ukuran berkas evidence harus bilangan bulat antara 1 sampai 100 MB.");
     }
   }
 
@@ -715,5 +719,7 @@ export async function updateAppSettingAction(
 
   revalidatePath("/admin/settings");
   revalidatePath("/admin/standards");
+  revalidatePath("/assessments", "layout");
+  revalidatePath("/findings");
   return ok({ key: parsed.data.key });
 }

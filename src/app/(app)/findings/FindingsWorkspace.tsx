@@ -66,9 +66,11 @@ export interface FindingRowView {
 export function FindingsWorkspace({
   findings,
   hasFilter,
+  maxEvidenceFileSizeMb,
 }: {
   findings: FindingRowView[];
   hasFilter: boolean;
+  maxEvidenceFileSizeMb: number;
 }) {
   const router = useRouter();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -441,6 +443,13 @@ export function FindingsWorkspace({
                       className="block w-full text-[12px]"
                       required
                     />
+                    <p className="text-[12px] text-ink-soft">
+                      Maksimal ukuran berkas:{" "}
+                      <strong className="text-ink">
+                        {maxEvidenceFileSizeMb} MB
+                      </strong>
+                      . Format: PDF, PNG, JPG, WebP, Word, Excel, PowerPoint.
+                    </p>
                     <Input
                       placeholder="Keterangan berkas"
                       value={fileDesc}

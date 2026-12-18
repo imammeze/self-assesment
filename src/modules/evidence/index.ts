@@ -18,3 +18,10 @@ export {
   deleteUnreferencedStorageKeys,
   filterUnreferencedKeys,
 } from "./dedup";
+export { getMaxEvidenceFileSizeMb } from "./queries";
+export {
+  DEFAULT_MAX_EVIDENCE_FILE_SIZE_MB,
+  MAX_EVIDENCE_FILE_SIZE_MB,
+  MIN_EVIDENCE_FILE_SIZE_MB,
+  parseMaxEvidenceFileSizeMb,
+} from "./settings";

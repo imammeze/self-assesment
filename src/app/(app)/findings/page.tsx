@@ -6,6 +6,7 @@ import {
   type FindingFollowUpStatusKey,
   type FindingStatusKey,
 } from "@/lib/labels";
+import { getMaxEvidenceFileSizeMb } from "@/modules/evidence";
 import { listFindingsForUser } from "@/modules/findings";
 import { PaginationBar } from "@/components/ui/PaginationBar";
 import { FindingsWorkspace } from "./FindingsWorkspace";
@@ -37,14 +38,17 @@ export default async function FindingsPage({ searchParams }: PageProps) {
 
   const overdueOnly = params.overdueOnly === "1";
 
-  const data = await listFindingsForUser(user, {
-    statusCode,
-    followUpStatus,
-    overdueOnly,
-    standardId: params.standardId || undefined,
-    page,
-    pageSize: 25,
-  });
+  const [data, maxEvidenceFileSizeMb] = await Promise.all([
+    listFindingsForUser(user, {
+      statusCode,
+      followUpStatus,
+      overdueOnly,
+      standardId: params.standardId || undefined,
+      page,
+      pageSize: 25,
+    }),
+    getMaxEvidenceFileSizeMb(),
+  ]);
 
   const hasFilter = Boolean(
     statusCode || followUpStatus || overdueOnly || params.standardId
@@ -161,7 +165,11 @@ export default async function FindingsPage({ searchParams }: PageProps) {
         </div>
       </form>
 
-      <FindingsWorkspace findings={data.items} hasFilter={hasFilter} />
+      <FindingsWorkspace
+        findings={data.items}
+        hasFilter={hasFilter}
+        maxEvidenceFileSizeMb={maxEvidenceFileSizeMb}
+      />
 
       <PaginationBar
         page={data.page}
