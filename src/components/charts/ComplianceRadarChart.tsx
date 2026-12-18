@@ -92,10 +92,12 @@ export function ComplianceRadarChart({
       scaleMode === "full"
         ? { min: 0, splitNumber: 5 }
         : computeRadarScale(validScores);
-    const indicators = items.map((item) => ({
+    const indicators = items.map((item, index) => ({
       name: wrapAxisLabel(item.categoryName),
       min: scale.min,
       max: 100,
+      // Tampilkan label skala nilai hanya pada sumbu pertama agar tidak bertumpuk di setiap kategori.
+      axisLabel: { show: index === 0 },
     }));
     const values = items.map((item) =>
       item.averageScore !== null ? Number(item.averageScore.toFixed(2)) : scale.min
@@ -144,7 +146,7 @@ export function ComplianceRadarChart({
             show: false,
           },
           axisLabel: {
-            show: true,
+            show: false,
             color: "#465468",
             fontSize: 11,
             formatter: (val: number) => formatScore(val),
