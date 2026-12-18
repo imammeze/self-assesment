@@ -8,8 +8,8 @@ import {
   expandDescendantUnitIds,
   getCurrentUser,
 } from "@/lib/rbac";
-import { getStorageDriver } from "@/lib/storage";
 import { recordAuditLog } from "@/modules/audit-log";
+import { deleteUnreferencedStorageKeys } from "@/modules/evidence";
 import { summarizePeriodDeletionImpact } from "./delete-guard";
 import { toDateStringUtc, validateAutoCloseEndDate } from "./lifecycle";
 import { loadAssessmentUsageCounts } from "./queries";
@@ -576,14 +576,6 @@ async function collectEvidenceStorageKeys(
   );
 }
 
-async function deleteStorageObjectsSafely(keys: string[]): Promise<void> {
-  if (keys.length === 0) return;
-  const storage = getStorageDriver();
-  await Promise.all(
-    keys.map((key) => storage.deleteObject(key).catch(() => undefined))
-  );
-}
-
 export async function deleteAssessmentAction(
   input: unknown
 ): Promise<ActionResult<{ id: string }>> {
@@ -635,7 +627,7 @@ export async function deleteAssessmentAction(
     });
   });
 
-  await deleteStorageObjectsSafely(storageKeys);
+  await deleteUnreferencedStorageKeys(storageKeys);
 
   revalidatePath("/admin/periods");
   revalidatePath(`/assessments/${assessment.id}`);
@@ -705,7 +697,7 @@ export async function deletePeriodAction(
     });
   });
 
-  await deleteStorageObjectsSafely(storageKeys);
+  await deleteUnreferencedStorageKeys(storageKeys);
 
   revalidatePath("/admin/periods");
   revalidatePath("/review");

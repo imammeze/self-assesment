@@ -94,3 +94,35 @@ export function isPreviewableMime(mimeType: string | null | undefined): boolean 
     mimeType === "image/webp"
   );
 }
+
+const ALLOWED_EXTENSIONS_BY_MIME: Readonly<Record<string, readonly string[]>> = {
+  "application/pdf": ["pdf"],
+  "image/png": ["png"],
+  "image/jpeg": ["jpg", "jpeg"],
+  "image/webp": ["webp"],
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ["xlsx"],
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [
+    "docx",
+  ],
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": [
+    "pptx",
+  ],
+  "application/vnd.ms-excel": ["xls"],
+  "application/msword": ["doc"],
+};
+
+export function isAllowedEvidenceExtension(filename: string): boolean {
+  const lowerExt = filename.toLowerCase().split(".").pop() ?? "";
+  return Object.values(ALLOWED_EXTENSIONS_BY_MIME).some((exts) =>
+    exts.includes(lowerExt)
+  );
+}
+
+export function isFilenameCompatibleWithMime(
+  filename: string,
+  mimeType: string
+): boolean {
+  const lowerExt = filename.toLowerCase().split(".").pop() ?? "";
+  const allowed = ALLOWED_EXTENSIONS_BY_MIME[mimeType];
+  return Boolean(allowed && allowed.includes(lowerExt));
+}

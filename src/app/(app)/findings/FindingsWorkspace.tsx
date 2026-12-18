@@ -15,8 +15,10 @@ import {
 } from "@/modules/findings/actions";
 import {
   addFindingLinkEvidenceAction,
+  checkEvidenceHashAction,
   uploadFindingEvidenceAction,
 } from "@/modules/evidence/actions";
+import { uploadEvidenceWithDedup } from "@/modules/evidence/client-compress";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { Field, Input, Textarea } from "@/components/ui/Field";
@@ -132,14 +134,20 @@ export function FindingsWorkspace({
   function handleUploadFixFile(e: FormEvent) {
     e.preventDefault();
     if (!selected || !fileToUpload) return;
+    const findingId = selected.id;
+    const selectedFile = fileToUpload;
     setFeedback(null);
-    const fd = new FormData();
-    fd.append("findingId", selected.id);
-    fd.append("file", fileToUpload);
-    fd.append("description", fileDesc);
 
     startTransition(async () => {
-      const res = await uploadFindingEvidenceAction(fd);
+      const res = await uploadEvidenceWithDedup({
+        file: selectedFile,
+        extraFields: {
+          findingId,
+          description: fileDesc,
+        },
+        checkHash: checkEvidenceHashAction,
+        upload: uploadFindingEvidenceAction,
+      });
       if (!res.ok) {
         setFeedback({ tone: "err", text: res.error });
         return;

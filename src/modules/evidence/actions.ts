@@ -1,6 +1,5 @@
 "use server";
 
-import crypto from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/lib/db";
@@ -14,7 +13,14 @@ import {
 import { getStorageDriver } from "@/lib/storage";
 import { recordAuditLog } from "@/modules/audit-log";
 import { syncExpiredOpenPeriods } from "@/modules/periods";
-import { detectAllowedEvidenceType } from "./magic-bytes";
+import {
+  buildContentAddressedStorageKey,
+  computeBufferSha256,
+  deleteUnreferencedStorageKeys,
+  findReusableEvidenceObject,
+} from "./dedup";
+import { isAllowedEvidenceExtension } from "./magic-bytes";
+import { extractEvidenceFilePayload } from "./server-payload";
 
 const linkEvidenceSchema = z.object({
   assessmentQuestionId: z.string().min(1),
@@ -60,6 +66,117 @@ const rejectEvidenceSchema = z.object({
   rejectionNote: z.string().trim().max(500).optional(),
 });
 
+const checkEvidenceHashSchema = z.object({
+  fileHash: z.string().trim().regex(/^[a-f0-9]{64}$/),
+  originalName: z.string().trim().min(1).max(260),
+});
+
+export async function checkEvidenceHashAction(
+  input: unknown
+): Promise<ActionResult<{ exists: boolean }>> {
+  const user = await getCurrentUser();
+  if (!user) return fail("Sesi Anda sudah berakhir.");
+
+  const parsed = checkEvidenceHashSchema.safeParse(input);
+  if (!parsed.success) return ok({ exists: false });
+
+  if (!isAllowedEvidenceExtension(parsed.data.originalName)) {
+    return ok({ exists: false });
+  }
+
+  const match = await findReusableEvidenceObject(
+    parsed.data.fileHash,
+    parsed.data.originalName
+  );
+  return ok({ exists: Boolean(match) });
+}
+
+type StoredEvidenceResolution =
+  | {
+      ok: true;
+      storageKey: string;
+      fileHash: string;
+      mimeType: string;
+      sizeBytes: number;
+      originalName: string;
+      storedNewFile: boolean;
+    }
+  | { ok: false; error: string };
+
+async function resolveOrStoreEvidenceObject(
+  formData: FormData,
+  maxBytes: number,
+  emptyMessage: string
+): Promise<StoredEvidenceResolution> {
+  const file = formData.get("file");
+  const submittedHash = String(formData.get("fileHash") ?? "")
+    .trim()
+    .toLowerCase();
+  const submittedOriginalName = String(formData.get("originalName") ?? "").trim();
+
+  if (!(file instanceof File) || file.size === 0) {
+    if (/^[a-f0-9]{64}$/.test(submittedHash) && submittedOriginalName) {
+      const reusable = await findReusableEvidenceObject(
+        submittedHash,
+        submittedOriginalName
+      );
+      if (!reusable) {
+        return { ok: false, error: "EVIDENCE_MISSING_REUPLOAD" };
+      }
+      return {
+        ok: true,
+        ...reusable,
+        originalName: sanitizeDisplayFilename(submittedOriginalName),
+        storedNewFile: false,
+      };
+    }
+    return { ok: false, error: emptyMessage };
+  }
+
+  const prepared = await extractEvidenceFilePayload(
+    formData,
+    maxBytes,
+    emptyMessage
+  );
+  if (!prepared.ok) {
+    return { ok: false, error: prepared.error };
+  }
+
+  const fileHash = computeBufferSha256(prepared.buffer);
+  const reusable = await findReusableEvidenceObject(
+    fileHash,
+    prepared.originalName
+  );
+  if (reusable) {
+    return {
+      ok: true,
+      ...reusable,
+      originalName: prepared.originalName,
+      storedNewFile: false,
+    };
+  }
+
+  const storageKey = buildContentAddressedStorageKey(
+    fileHash,
+    prepared.detected.extension
+  );
+  await getStorageDriver().putObject({
+    key: storageKey,
+    body: prepared.buffer,
+    contentType: prepared.detected.mimeType,
+  });
+
+  return {
+    ok: true,
+    storageKey,
+    fileHash,
+    mimeType: prepared.detected.mimeType,
+    sizeBytes: prepared.buffer.length,
+    originalName: prepared.originalName,
+    storedNewFile: true,
+  };
+}
+
 async function getMaxEvidenceBytes(): Promise<number> {
   const setting = await db.appSetting.findUnique({
     where: { key: "evidence.maxFileSizeMb" },
@@ -67,14 +184,6 @@ async function getMaxEvidenceBytes(): Promise<number> {
   const mb = Number(setting?.value ?? 20);
   const clamped = Number.isFinite(mb) && mb > 0 && mb <= 100 ? mb : 20;
   return clamped * 1024 * 1024;
-}
-
-function buildStorageKey(extension: string): string {
-  const now = new Date();
-  const yyyy = String(now.getUTCFullYear());
-  const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
-  const randomName = crypto.randomBytes(16).toString("hex");
-  return `${yyyy}/${mm}/${randomName}.${extension}`;
 }
 
 async function resolveQuestionAccess(assessmentQuestionId: string) {
@@ -118,21 +227,12 @@ export async function uploadAnswerEvidenceAction(
     formData.get("assessmentQuestionId") ?? ""
   ).trim();
   const description = String(formData.get("description") ?? "").trim();
-  const file = formData.get("file");
 
   if (!assessmentQuestionId) {
     return fail("Pertanyaan tujuan tidak ditemukan.");
   }
-  if (!(file instanceof File) || file.size === 0) {
-    return fail("Pilih berkas evidence terlebih dahulu.");
-  }
 
   const maxBytes = await getMaxEvidenceBytes();
-  if (file.size > maxBytes) {
-    return fail(
-      `Ukuran berkas melebihi batas maksimum ${Math.round(maxBytes / (1024 * 1024))} MB.`
-    );
-  }
 
   const resolved = await resolveQuestionAccess(assessmentQuestionId);
   if (!resolved) return fail("Pertanyaan tidak ditemukan.");
@@ -144,23 +244,14 @@ export async function uploadAnswerEvidenceAction(
     );
   }
 
-  const buffer = Buffer.from(await file.arrayBuffer());
-  const detected = detectAllowedEvidenceType(buffer, file.name);
-  if (!detected) {
-    return fail(
-      "Tipe berkas tidak diizinkan atau isi berkas tidak cocok dengan ekstensinya. Format yang diterima: PDF, PNG, JPG, WebP, DOCX, XLSX, PPTX, DOC, XLS."
-    );
+  const stored = await resolveOrStoreEvidenceObject(
+    formData,
+    maxBytes,
+    "Pilih berkas evidence terlebih dahulu."
+  );
+  if (!stored.ok) {
+    return fail(stored.error);
   }
-
-  const safeName = sanitizeDisplayFilename(file.name);
-  const storageKey = buildStorageKey(detected.extension);
-  const storage = getStorageDriver();
-
-  await storage.putObject({
-    key: storageKey,
-    body: buffer,
-    contentType: detected.mimeType,
-  });
 
   try {
     const created = await db.$transaction(async (tx) => {
@@ -177,10 +268,11 @@ export async function uploadAnswerEvidenceAction(
         data: {
           answerId: answer.id,
           type: "FILE",
-          originalName: safeName,
-          storageKey,
-          mimeType: detected.mimeType,
-          sizeBytes: buffer.length,
+          originalName: stored.originalName,
+          storageKey: stored.storageKey,
+          fileHash: stored.fileHash,
+          mimeType: stored.mimeType,
+          sizeBytes: stored.sizeBytes,
           description: description || null,
           createdById: user.id,
         },
@@ -192,16 +284,18 @@ export async function uploadAnswerEvidenceAction(
         action: "EVIDENCE_FILE_UPLOADED",
         entityType: "Evidence",
         entityId: evidence.id,
-        summary: `Mengunggah berkas evidence '${safeName}' pada klausul ${resolved.question.clauseCode}`,
+        summary: `Mengunggah berkas evidence '${stored.originalName}' pada klausul ${resolved.question.clauseCode}`,
       });
 
       return evidence;
     });
 
     revalidatePath(`/assessments/${resolved.target.id}`);
-    return ok({ id: created.id, originalName: safeName });
+    return ok({ id: created.id, originalName: stored.originalName });
   } catch (err) {
-    await storage.deleteObject(storageKey).catch(() => undefined);
+    if (stored.storedNewFile) {
+      await deleteUnreferencedStorageKeys([stored.storageKey]);
+    }
     return fail(
       err instanceof Error ? "Gagal menyimpan berkas evidence." : "Terjadi galat."
     );
@@ -356,9 +450,7 @@ export async function deleteEvidenceAction(
   });
 
   if (evidence.storageKey) {
-    await getStorageDriver()
-      .deleteObject(evidence.storageKey)
-      .catch(() => undefined);
+    await deleteUnreferencedStorageKeys([evidence.storageKey]);
   }
 
   revalidatePath(`/assessments/${asm.id}`);
@@ -459,19 +551,10 @@ export async function uploadFindingEvidenceAction(
 
   const findingId = String(formData.get("findingId") ?? "").trim();
   const description = String(formData.get("description") ?? "").trim();
-  const file = formData.get("file");
 
   if (!findingId) return fail("Temuan tidak ditemukan.");
-  if (!(file instanceof File) || file.size === 0) {
-    return fail("Pilih berkas bukti perbaikan terlebih dahulu.");
-  }
 
   const maxBytes = await getMaxEvidenceBytes();
-  if (file.size > maxBytes) {
-    return fail(
-      `Ukuran berkas melebihi batas maksimum ${Math.round(maxBytes / (1024 * 1024))} MB.`
-    );
-  }
 
   const finding = await db.finding.findUnique({
     where: { id: findingId },
@@ -514,21 +597,14 @@ export async function uploadFindingEvidenceAction(
     return fail("Hanya Auditee departemen terkait yang dapat mengunggah bukti perbaikan.");
   }
 
-  const buffer = Buffer.from(await file.arrayBuffer());
-  const detected = detectAllowedEvidenceType(buffer, file.name);
-  if (!detected) {
-    return fail("Tipe berkas tidak diizinkan atau tidak cocok dengan isi berkas.");
+  const stored = await resolveOrStoreEvidenceObject(
+    formData,
+    maxBytes,
+    "Pilih berkas bukti perbaikan terlebih dahulu."
+  );
+  if (!stored.ok) {
+    return fail(stored.error);
   }
-
-  const safeName = sanitizeDisplayFilename(file.name);
-  const storageKey = buildStorageKey(detected.extension);
-  const storage = getStorageDriver();
-
-  await storage.putObject({
-    key: storageKey,
-    body: buffer,
-    contentType: detected.mimeType,
-  });
 
   try {
     const created = await db.$transaction(async (tx) => {
@@ -536,10 +612,11 @@ export async function uploadFindingEvidenceAction(
         data: {
           findingId: finding.id,
           type: "FILE",
-          originalName: safeName,
-          storageKey,
-          mimeType: detected.mimeType,
-          sizeBytes: buffer.length,
+          originalName: stored.originalName,
+          storageKey: stored.storageKey,
+          fileHash: stored.fileHash,
+          mimeType: stored.mimeType,
+          sizeBytes: stored.sizeBytes,
           description: description || null,
           createdById: user.id,
         },
@@ -550,15 +627,17 @@ export async function uploadFindingEvidenceAction(
         action: "FINDING_EVIDENCE_UPLOADED",
         entityType: "Finding",
         entityId: finding.id,
-        summary: `Mengunggah bukti perbaikan '${safeName}' untuk temuan ${finding.id}`,
+        summary: `Mengunggah bukti perbaikan '${stored.originalName}' untuk temuan ${finding.id}`,
       });
       return ev;
     });
 
     revalidatePath("/findings");
-    return ok({ id: created.id, originalName: safeName });
+    return ok({ id: created.id, originalName: stored.originalName });
   } catch {
-    await storage.deleteObject(storageKey).catch(() => undefined);
+    if (stored.storedNewFile) {
+      await deleteUnreferencedStorageKeys([stored.storageKey]);
+    }
     return fail("Gagal menyimpan bukti perbaikan.");
   }
 }

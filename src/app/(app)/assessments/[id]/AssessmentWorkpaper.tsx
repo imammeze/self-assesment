@@ -35,7 +35,10 @@ import {
   submitAssessmentAction,
 } from "@/modules/assessments/actions";
 import { sortAssessmentQuestions } from "@/modules/assessments/clause-sort";
-import { evaluateAuditeeQuestionCompletion } from "@/modules/assessments/completion";
+import {
+  evaluateAuditeeQuestionCompletion,
+  requiresSelfMitigationPlan,
+} from "@/modules/assessments/completion";
 import type {
   AssessmentDetailView,
   SerializedEvidence,
@@ -43,10 +46,12 @@ import type {
 } from "@/modules/assessments/queries";
 import {
   addAnswerLinkEvidenceAction,
+  checkEvidenceHashAction,
   deleteEvidenceAction,
   rejectEvidenceAction,
   uploadAnswerEvidenceAction,
 } from "@/modules/evidence/actions";
+import { uploadEvidenceWithDedup } from "@/modules/evidence/client-compress";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { DocumentHeaderBlock } from "@/components/ui/DocumentHeaderBlock";
@@ -84,6 +89,9 @@ function getQuestionCompletionLabel(q: SerializedQuestion): {
     allowNa: q.allowNa,
     selfOptionId: ans?.selfOptionId ?? null,
     selfFindingStatusCode: ans?.selfFindingStatusCode ?? null,
+    selfMitigationPlan: ans?.selfMitigationPlan ?? null,
+    selfNcaDate: ans?.selfNcaDate ?? null,
+    selfDueDate: ans?.selfDueDate ?? null,
     activeEvidenceCount: validEv,
   });
   return { label: res.label, complete: res.complete };
@@ -302,7 +310,7 @@ export function AssessmentWorkpaper({
                   </p>
                   <p className="text-[13px] leading-snug text-ink-soft">
                     {missing && missing.length > 0
-                      ? `Masih ada ${missing.length} butir yang belum lengkap (seperti ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? ", dan lainnya" : ""}). Lengkapi jawaban, status temuan awal, dan minimal 1 evidence sebelum mengirim.`
+                      ? `Masih ada ${missing.length} butir yang belum lengkap (seperti ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? ", dan lainnya" : ""}). Lengkapi jawaban, status temuan awal, data tindak lanjut (bila Minor N/C ke atas), dan minimal 1 evidence sebelum mengirim.`
                       : res.error}
                   </p>
                   <div className="flex flex-wrap gap-2 pt-1">
@@ -342,10 +350,7 @@ export function AssessmentWorkpaper({
       toast.success(
         "Assessment berhasil dikirim ke auditor. Jawaban dan evidence kini terkunci."
       );
-      setBanner({
-        tone: "ok",
-        text: "Assessment berhasil dikirim ke auditor. Jawaban dan evidence kini terkunci selama proses tinjauan.",
-      });
+      router.push(`/dashboard?sessionId=${encodeURIComponent(detail.id)}`);
       router.refresh();
     });
   }
@@ -776,6 +781,15 @@ function QuestionWorkpaperRow({
   const [selfFindingStatusCode, setSelfFindingStatusCode] = useState<string>(
     ans?.selfFindingStatusCode ?? ""
   );
+  const [selfMitigationPlan, setSelfMitigationPlan] = useState<string>(
+    ans?.selfMitigationPlan ?? ""
+  );
+  const [selfNcaDate, setSelfNcaDate] = useState<string>(
+    ans?.selfNcaDate ?? ""
+  );
+  const [selfDueDate, setSelfDueDate] = useState<string>(
+    ans?.selfDueDate ?? ""
+  );
   const [currentCondition, setCurrentCondition] = useState<string>(
     ans?.currentCondition ?? ""
   );
@@ -811,9 +825,11 @@ function QuestionWorkpaperRow({
     ans?.finding?.description ?? ""
   );
   const [ncaDate, setNcaDate] = useState<string>(
-    ans?.finding?.ncaDate ?? formatDateInput(new Date())
+    ans?.finding?.ncaDate ?? ans?.selfNcaDate ?? formatDateInput(new Date())
   );
-  const [dueDate, setDueDate] = useState<string>(ans?.finding?.dueDate ?? "");
+  const [dueDate, setDueDate] = useState<string>(
+    ans?.finding?.dueDate ?? ans?.selfDueDate ?? ""
+  );
 
   const selectedCriterion = findingCriteria.find(
     (c) => c.code === findingStatusCode
@@ -823,6 +839,9 @@ function QuestionWorkpaperRow({
   function persistAuditeeAnswer(overrides?: {
     selfOptionId?: string;
     selfFindingStatusCode?: string;
+    selfMitigationPlan?: string;
+    selfNcaDate?: string;
+    selfDueDate?: string;
     currentCondition?: string;
     isNa?: boolean;
     naReason?: string;
@@ -831,9 +850,15 @@ function QuestionWorkpaperRow({
     const nextOption = overrides?.selfOptionId ?? selectedOptionId;
     const nextSelfFinding =
       overrides?.selfFindingStatusCode ?? selfFindingStatusCode;
+    const nextSelfMitigationPlan =
+      overrides?.selfMitigationPlan ?? selfMitigationPlan;
+    const nextSelfNcaDate = overrides?.selfNcaDate ?? selfNcaDate;
+    const nextSelfDueDate = overrides?.selfDueDate ?? selfDueDate;
     const nextCondition = overrides?.currentCondition ?? currentCondition;
     const nextIsNa = overrides?.isNa ?? isNa;
     const nextNaReason = overrides?.naReason ?? naReason;
+    const requiresNcaPlan =
+      !nextIsNa && requiresSelfMitigationPlan(nextSelfFinding);
 
     setRowError(null);
     setSaveState("Menyimpan...");
@@ -844,6 +869,11 @@ function QuestionWorkpaperRow({
         selfFindingStatusCode: nextIsNa
           ? null
           : ((nextSelfFinding || null) as FindingStatusKey | null),
+        selfMitigationPlan: requiresNcaPlan
+          ? nextSelfMitigationPlan || null
+          : null,
+        selfNcaDate: requiresNcaPlan ? nextSelfNcaDate || null : null,
+        selfDueDate: requiresNcaPlan ? nextSelfDueDate || null : null,
         currentCondition: nextCondition || null,
         isNa: nextIsNa,
         naReason: nextIsNa ? nextNaReason : null,
@@ -864,14 +894,19 @@ function QuestionWorkpaperRow({
       setRowError("Pilih berkas terlebih dahulu.");
       return;
     }
+    const selectedFile = fileToUpload;
     setRowError(null);
-    const fd = new FormData();
-    fd.append("assessmentQuestionId", question.id);
-    fd.append("file", fileToUpload);
-    fd.append("description", fileDesc);
 
     startSave(async () => {
-      const res = await uploadAnswerEvidenceAction(fd);
+      const res = await uploadEvidenceWithDedup({
+        file: selectedFile,
+        extraFields: {
+          assessmentQuestionId: question.id,
+          description: fileDesc,
+        },
+        checkHash: checkEvidenceHashAction,
+        upload: uploadAnswerEvidenceAction,
+      });
       if (!res.ok) {
         setRowError(res.error);
         return;
@@ -1102,6 +1137,87 @@ function QuestionWorkpaperRow({
                 </div>
               </fieldset>
 
+              {!isNa && requiresSelfMitigationPlan(selfFindingStatusCode) ? (
+                <div className="space-y-3 rounded-control border border-status-minor-fg/40 bg-status-minor-bg/25 p-3.5">
+                  <p className="text-[13px] font-semibold text-status-minor-fg">
+                    Rencana Tindak Lanjut Temuan (wajib diisi sebelum kirim)
+                  </p>
+
+                  <Field
+                    id={`self-mit-${question.id}`}
+                    label="Mitigation Plan"
+                    required
+                  >
+                    <Textarea
+                      id={`self-mit-${question.id}`}
+                      value={selfMitigationPlan}
+                      onChange={(e) => setSelfMitigationPlan(e.target.value)}
+                      onBlur={() =>
+                        persistAuditeeAnswer({ selfMitigationPlan })
+                      }
+                      placeholder="Tuliskan rencana tindakan perbaikan (Mitigation Plan) untuk temuan ini..."
+                      className="min-h-[70px]"
+                    />
+                  </Field>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field
+                      id={`self-nca-${question.id}`}
+                      label="Date NCA"
+                      required
+                    >
+                      <Input
+                        id={`self-nca-${question.id}`}
+                        type="date"
+                        value={selfNcaDate}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSelfNcaDate(val);
+                          persistAuditeeAnswer({ selfNcaDate: val });
+                        }}
+                        required
+                      />
+                    </Field>
+                    <Field
+                      id={`self-due-${question.id}`}
+                      label="Due Date"
+                      required
+                    >
+                      <Input
+                        id={`self-due-${question.id}`}
+                        type="date"
+                        value={selfDueDate}
+                        min={selfNcaDate || undefined}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSelfDueDate(val);
+                          persistAuditeeAnswer({ selfDueDate: val });
+                        }}
+                        required
+                      />
+                    </Field>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={isSaving}
+                      onClick={() =>
+                        persistAuditeeAnswer({
+                          selfMitigationPlan,
+                          selfNcaDate,
+                          selfDueDate,
+                        })
+                      }
+                    >
+                      Simpan rencana tindak lanjut
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+
               {question.allowNa ? (
                 <div className="rounded-control border border-line bg-paper p-3 space-y-2">
                   <label className="inline-flex items-center gap-2 text-[14px] font-semibold text-ink">
@@ -1249,6 +1365,30 @@ function QuestionWorkpaperRow({
                       </div>
                     );
                   })()}
+                </div>
+              ) : null}
+
+              {!ans?.isNa &&
+              requiresSelfMitigationPlan(ans?.selfFindingStatusCode) &&
+              (ans?.selfMitigationPlan || ans?.selfNcaDate || ans?.selfDueDate) ? (
+                <div className="border-t border-line pt-2 space-y-1.5 text-[13px]">
+                  <p className="text-[12px] font-semibold text-ink-soft">
+                    Rencana Tindak Lanjut Temuan (Auditee)
+                  </p>
+                  <p className="text-ink whitespace-pre-wrap">
+                    <span className="font-semibold">Mitigation Plan:</span>{" "}
+                    {ans.selfMitigationPlan ?? "-"}
+                  </p>
+                  <p className="text-ink-soft tabular-nums">
+                    <span className="font-semibold text-ink">Date NCA:</span>{" "}
+                    {ans.selfNcaDate
+                      ? formatDateWib(`${ans.selfNcaDate}T00:00:00.000Z`)
+                      : "-"}{" "}
+                    | <span className="font-semibold text-ink">Due Date:</span>{" "}
+                    {ans.selfDueDate
+                      ? formatDateWib(`${ans.selfDueDate}T00:00:00.000Z`)
+                      : "-"}
+                  </p>
                 </div>
               ) : null}
 

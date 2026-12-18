@@ -444,11 +444,14 @@ model AssessmentQuestionOption {
 }
 
 model Answer {
-  id                   String                    @id @default(cuid())
-  assessmentQuestionId String                    @unique @map("assessment_question_id")
-  selfOptionId         String?                   @map("self_option_id")
-  selfFindingStatusCode FindingStatusCode?       @map("self_finding_status_code")
-  validatedOptionId    String?                   @map("validated_option_id")
+  id                    String                    @id @default(cuid())
+  assessmentQuestionId  String                    @unique @map("assessment_question_id")
+  selfOptionId          String?                   @map("self_option_id")
+  selfFindingStatusCode FindingStatusCode?        @map("self_finding_status_code")
+  selfMitigationPlan    String?                   @map("self_mitigation_plan")
+  selfNcaDate           DateTime?                 @map("self_nca_date") @db.Date
+  selfDueDate           DateTime?                 @map("self_due_date") @db.Date
+  validatedOptionId     String?                   @map("validated_option_id")
   currentCondition     String?                   @map("current_condition")
   isNa                 Boolean                   @default(false) @map("is_na")
   naReason             String?                   @map("na_reason")
@@ -477,6 +480,7 @@ model Evidence {
   type          EvidenceType
   originalName  String?      @map("original_name")
   storageKey    String?      @map("storage_key")
+  fileHash      String?      @map("file_hash")
   mimeType      String?      @map("mime_type")
   sizeBytes     Int?         @map("size_bytes")
   url           String?
@@ -491,6 +495,8 @@ model Evidence {
 
   @@index([answerId])
   @@index([findingId])
+  @@index([fileHash])
+  @@index([storageKey])
   @@map("evidences")
 }
 
