@@ -69,6 +69,9 @@ export interface SerializedQuestion {
     id: string;
     selfOptionId: string | null;
     selfFindingStatusCode: FindingStatusKey | null;
+    selfMitigationPlan: string | null;
+    selfNcaDate: string | null;
+    selfDueDate: string | null;
     validatedOptionId: string | null;
     currentCondition: string | null;
     isNa: boolean;
@@ -232,6 +235,9 @@ export async function getAssessmentDetailForUser(
       allowNa: q.allowNa,
       selfOptionId: q.answer?.selfOptionId ?? null,
       selfFindingStatusCode: q.answer?.selfFindingStatusCode ?? null,
+      selfMitigationPlan: q.answer?.selfMitigationPlan ?? null,
+      selfNcaDate: q.answer?.selfNcaDate ?? null,
+      selfDueDate: q.answer?.selfDueDate ?? null,
       activeEvidenceCount: validEvidences,
     });
     if (comp.complete) {
@@ -294,6 +300,13 @@ export async function getAssessmentDetailForUser(
             id: q.answer.id,
             selfOptionId: q.answer.selfOptionId,
             selfFindingStatusCode: q.answer.selfFindingStatusCode ?? null,
+            selfMitigationPlan: q.answer.selfMitigationPlan ?? null,
+            selfNcaDate: q.answer.selfNcaDate
+              ? q.answer.selfNcaDate.toISOString().slice(0, 10)
+              : null,
+            selfDueDate: q.answer.selfDueDate
+              ? q.answer.selfDueDate.toISOString().slice(0, 10)
+              : null,
             validatedOptionId: q.answer.validatedOptionId,
             currentCondition: q.answer.currentCondition,
             isNa: q.answer.isNa,

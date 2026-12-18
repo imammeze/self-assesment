@@ -85,9 +85,9 @@ export async function buildAssessmentExcelBuffer(
       ans?.finding?.statusLabel ?? "",
       ans?.finding?.point ?? "",
       ans?.finding?.description ?? "",
-      ans?.finding?.ncaDate ?? "",
-      ans?.finding?.dueDate ?? "",
-      ans?.finding?.mitigationPlan ?? "",
+      ans?.finding?.ncaDate ?? ans?.selfNcaDate ?? "",
+      ans?.finding?.dueDate ?? ans?.selfDueDate ?? "",
+      ans?.finding?.mitigationPlan ?? ans?.selfMitigationPlan ?? "",
       ans?.finding ? FINDING_FOLLOW_UP_LABELS[ans.finding.followUpStatus] : "",
       evidenceText,
     ]);

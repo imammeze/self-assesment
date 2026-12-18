@@ -7,7 +7,10 @@ import { evaluateAssessmentAccess, getCurrentUser } from "@/lib/rbac";
 import { recordAuditLog } from "@/modules/audit-log";
 import { syncExpiredOpenPeriods } from "@/modules/periods";
 import { sortAssessmentQuestions } from "./clause-sort";
-import { evaluateAuditeeQuestionCompletion } from "./completion";
+import {
+  evaluateAuditeeQuestionCompletion,
+  requiresSelfMitigationPlan,
+} from "./completion";
 import {
   assessmentDecisionSchema,
   reviewAnswerSchema,
@@ -84,6 +87,21 @@ export async function saveAnswerAction(
   }
 
   const savedAt = new Date();
+  const requiresNcaPlan =
+    !parsed.data.isNa &&
+    requiresSelfMitigationPlan(parsed.data.selfFindingStatusCode);
+  const selfMitigationPlanValue = requiresNcaPlan
+    ? (parsed.data.selfMitigationPlan?.trim() || null)
+    : null;
+  const selfNcaDateValue =
+    requiresNcaPlan && parsed.data.selfNcaDate
+      ? new Date(`${parsed.data.selfNcaDate}T00:00:00.000Z`)
+      : null;
+  const selfDueDateValue =
+    requiresNcaPlan && parsed.data.selfDueDate
+      ? new Date(`${parsed.data.selfDueDate}T00:00:00.000Z`)
+      : null;
+
   await db.$transaction(async (tx) => {
     await tx.answer.upsert({
       where: { assessmentQuestionId: question.id },
@@ -92,6 +110,9 @@ export async function saveAnswerAction(
         selfFindingStatusCode: parsed.data.isNa
           ? null
           : (parsed.data.selfFindingStatusCode ?? null),
+        selfMitigationPlan: selfMitigationPlanValue,
+        selfNcaDate: selfNcaDateValue,
+        selfDueDate: selfDueDateValue,
         currentCondition: parsed.data.currentCondition ?? null,
         isNa: parsed.data.isNa,
         naReason: parsed.data.isNa ? (parsed.data.naReason?.trim() ?? null) : null,
@@ -104,6 +125,9 @@ export async function saveAnswerAction(
         selfFindingStatusCode: parsed.data.isNa
           ? null
           : (parsed.data.selfFindingStatusCode ?? null),
+        selfMitigationPlan: selfMitigationPlanValue,
+        selfNcaDate: selfNcaDateValue,
+        selfDueDate: selfDueDateValue,
         currentCondition: parsed.data.currentCondition ?? null,
         isNa: parsed.data.isNa,
         naReason: parsed.data.isNa ? (parsed.data.naReason?.trim() ?? null) : null,
@@ -178,6 +202,9 @@ export async function submitAssessmentAction(
       allowNa: q.allowNa,
       selfOptionId: ans?.selfOptionId ?? null,
       selfFindingStatusCode: ans?.selfFindingStatusCode ?? null,
+      selfMitigationPlan: ans?.selfMitigationPlan ?? null,
+      selfNcaDate: ans?.selfNcaDate ?? null,
+      selfDueDate: ans?.selfDueDate ?? null,
       activeEvidenceCount: validEvidenceCount,
     });
 
@@ -402,6 +429,10 @@ export async function reviewAnswerAction(
             ? new Date(`${data.dueDate}T00:00:00.000Z`)
             : null,
           reAuditDate,
+          mitigationPlan:
+            statusConfig.requiresNca && question.answer!.selfMitigationPlan
+              ? question.answer!.selfMitigationPlan
+              : null,
           followUpStatus,
           createdById: user.id,
         },

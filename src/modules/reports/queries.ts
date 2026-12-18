@@ -652,6 +652,9 @@ function formatAuditeeSession(user: SessionUser, asm: AuditeeAssessmentRow) {
       allowNa: q.allowNa,
       selfOptionId: q.answer?.selfOptionId ?? null,
       selfFindingStatusCode: q.answer?.selfFindingStatusCode ?? null,
+      selfMitigationPlan: q.answer?.selfMitigationPlan ?? null,
+      selfNcaDate: q.answer?.selfNcaDate ?? null,
+      selfDueDate: q.answer?.selfDueDate ?? null,
       activeEvidenceCount,
     });
 

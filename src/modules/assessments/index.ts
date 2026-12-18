@@ -20,6 +20,7 @@ export {
 } from "./transitions";
 export {
   evaluateAuditeeQuestionCompletion,
+  requiresSelfMitigationPlan,
   type AuditeeCompletionInput,
   type AuditeeCompletionResult,
 } from "./completion";
