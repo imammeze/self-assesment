@@ -90,6 +90,12 @@ export const SCORE_SOURCE_LABELS = {
   MIXED: "Campuran nilai tervalidasi dan nilai self",
 } as const;
 
+export const FINDING_SOURCE_LABELS = {
+  VALIDATED: "Tervalidasi auditor",
+  SELF: "Usulan awal auditee (belum divalidasi)",
+  MIXED: "Campuran usulan awal auditee dan validasi auditor",
+} as const;
+
 // Pemetaan kode kompetensi auditor dari Excel lama (PRD K11).
 export const EXCEL_AUDITOR_ISO_CODE_MAP: Record<string, string> = {
   "91": "ISO-9001",

@@ -5,8 +5,10 @@ import {
   calculateCrossDepartmentScore,
   calculateFindingPointsSummary,
   calculateOverallStandardScore,
+  calculateStandardScoreComparison,
   calculateStandardScores,
   resolveEffectiveQuestionFindingStatus,
+  resolveQuestionFindingPointInput,
   type QuestionScoreInput,
 } from "./scoring";
 
@@ -240,5 +242,115 @@ describe("resolveEffectiveQuestionFindingStatus", () => {
         naApproved: null,
       })
     ).toBeNull();
+  });
+});
+
+describe("calculateStandardScoreComparison", () => {
+  it("menghitung skor sebelum dan setelah audit hanya dari butir tervalidasi serta menyertakan progresnya", () => {
+    const items: QuestionScoreInput[] = [
+      makeQuestion({
+        categoryCode: "4",
+        categoryName: "Context",
+        categoryOrder: 1,
+        selfScore: 100,
+        validatedScore: 60,
+      }),
+      makeQuestion({
+        categoryCode: "4",
+        categoryName: "Context",
+        categoryOrder: 1,
+        selfScore: 80,
+        validatedScore: null,
+      }),
+      makeQuestion({
+        categoryCode: "5",
+        categoryName: "Leadership",
+        categoryOrder: 2,
+        selfScore: 60,
+        validatedScore: null,
+      }),
+      makeQuestion({
+        categoryCode: "5",
+        categoryName: "Leadership",
+        categoryOrder: 2,
+        selfScore: null,
+        validatedScore: null,
+        isNa: true,
+        naApproved: true,
+      }),
+    ];
+
+    const cmp = calculateStandardScoreComparison(items);
+
+    expect(cmp.validatedCount).toBe(1);
+    expect(cmp.applicableCount).toBe(3);
+    expect(cmp.selfOverallScore).toBe(75); // rata-rata (90 + 60) / 2
+    expect(cmp.validatedOverallScore).toBe(60); // hanya kategori 4 yang punya validasi
+    expect(cmp.overallDelta).toBe(-15);
+    expect(cmp.categories[0]).toMatchObject({
+      categoryCode: "4",
+      selfScore: 90,
+      validatedScore: 60,
+      delta: -30,
+      validatedCount: 1,
+      applicableCount: 2,
+    });
+    expect(cmp.categories[1]).toMatchObject({
+      categoryCode: "5",
+      selfScore: 60,
+      validatedScore: null,
+      delta: null,
+      validatedCount: 0,
+      applicableCount: 1,
+    });
+  });
+
+  it("mengembalikan delta null saat belum ada butir tervalidasi", () => {
+    const cmp = calculateStandardScoreComparison([
+      makeQuestion({ selfScore: 80, validatedScore: null }),
+    ]);
+    expect(cmp.selfOverallScore).toBe(80);
+    expect(cmp.validatedOverallScore).toBeNull();
+    expect(cmp.overallDelta).toBeNull();
+    expect(cmp.validatedCount).toBe(0);
+    expect(cmp.applicableCount).toBe(1);
+  });
+});
+
+describe("resolveQuestionFindingPointInput & source tracking", () => {
+  it("memakai usulan awal auditee sebelum validasi dan menandai sumbernya secara akurat", () => {
+    const pointByStatus = {
+      COMPLIANCE: 5,
+      OFI: 4,
+      MINOR_NC: 3,
+      MAJOR_NC: 2,
+      NOT_COMPLIANCE: 1,
+    } as const;
+
+    const inputs = [
+      resolveQuestionFindingPointInput({
+        officialStatusCode: null,
+        officialPoint: null,
+        selfStatusCode: "OFI",
+        isNa: false,
+        naApproved: null,
+        pointByStatus,
+      }),
+      resolveQuestionFindingPointInput({
+        officialStatusCode: "MINOR_NC",
+        officialPoint: 3,
+        selfStatusCode: "COMPLIANCE",
+        isNa: false,
+        naApproved: null,
+        pointByStatus,
+      }),
+    ].filter((v): v is NonNullable<typeof v> => v !== null);
+
+    const summary = calculateFindingPointsSummary(inputs, 5);
+    expect(summary.totalAssessed).toBe(2);
+    expect(summary.totalPoints).toBe(7);
+    expect(summary.source).toBe("MIXED");
+    expect(summary.officialCount).toBe(1);
+    expect(summary.selfCount).toBe(1);
   });
 });

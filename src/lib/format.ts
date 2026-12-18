@@ -45,6 +45,17 @@ export function formatPercent(value: number | null | undefined): string {
   return `${scoreFormatter.format(value)}%`;
 }
 
+export function formatSignedDelta(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return "-";
+  }
+  if (Math.abs(value) < 0.005) {
+    return "0,00";
+  }
+  const formatted = scoreFormatter.format(Math.abs(value));
+  return value > 0 ? `+${formatted}` : `-${formatted}`;
+}
+
 export function formatInteger(value: number): string {
   return integerFormatter.format(value);
 }

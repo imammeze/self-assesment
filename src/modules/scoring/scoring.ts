@@ -10,6 +10,8 @@ export type FindingStatusCode =
 
 export type ScoreSource = "VALIDATED" | "SELF" | "MIXED" | "NONE";
 
+export type ScoreCalculationMode = "EFFECTIVE" | "SELF_ONLY" | "VALIDATED_ONLY";
+
 export interface QuestionScoreInput {
   categoryCode: string;
   categoryName: string;
@@ -42,6 +44,7 @@ export interface StandardScoreResult {
 export interface FindingPointInput {
   statusCode: FindingStatusCode;
   point: number;
+  source?: "VALIDATED" | "SELF";
 }
 
 export interface FindingPointsSummary {
@@ -50,6 +53,29 @@ export interface FindingPointsSummary {
   maxPossiblePoints: number;
   pointPercentage: number | null;
   countsByStatus: Record<FindingStatusCode, number>;
+  source: ScoreSource;
+  officialCount: number;
+  selfCount: number;
+}
+
+export interface CategoryScoreComparison {
+  categoryCode: string;
+  categoryName: string;
+  categoryOrder: number;
+  selfScore: number | null;
+  validatedScore: number | null;
+  delta: number | null;
+  validatedCount: number;
+  applicableCount: number;
+}
+
+export interface StandardScoreComparisonResult {
+  selfOverallScore: number | null;
+  validatedOverallScore: number | null;
+  overallDelta: number | null;
+  validatedCount: number;
+  applicableCount: number;
+  categories: CategoryScoreComparison[];
 }
 
 export interface CategoryComplianceAverage {
@@ -61,8 +87,19 @@ export interface CategoryComplianceAverage {
 
 // PRD 6.6: Dashboard memakai nilai tervalidasi bila ada, bila belum memakai nilai self.
 export function resolveEffectiveAnswerScore(
-  item: Pick<QuestionScoreInput, "selfScore" | "validatedScore">
+  item: Pick<QuestionScoreInput, "selfScore" | "validatedScore">,
+  mode: ScoreCalculationMode = "EFFECTIVE"
 ): { score: number | null; source: "VALIDATED" | "SELF" | null } {
+  if (mode === "SELF_ONLY") {
+    return item.selfScore !== null
+      ? { score: item.selfScore, source: "SELF" }
+      : { score: null, source: null };
+  }
+  if (mode === "VALIDATED_ONLY") {
+    return item.validatedScore !== null
+      ? { score: item.validatedScore, source: "VALIDATED" }
+      : { score: null, source: null };
+  }
   if (item.validatedScore !== null) {
     return { score: item.validatedScore, source: "VALIDATED" };
   }
@@ -70,6 +107,16 @@ export function resolveEffectiveAnswerScore(
     return { score: item.selfScore, source: "SELF" };
   }
   return { score: null, source: null };
+}
+
+export function calculateScoreDelta(
+  before: number | null,
+  after: number | null
+): number | null {
+  if (before === null || after === null) {
+    return null;
+  }
+  return after - before;
 }
 
 function combineSources(sources: Array<"VALIDATED" | "SELF">): ScoreSource {
@@ -85,7 +132,8 @@ function combineSources(sources: Array<"VALIDATED" | "SELF">): ScoreSource {
 // Pertanyaan N/A yang disetujui dan pertanyaan belum terjawab tidak ikut penyebut.
 // Kategori tanpa pertanyaan yang memenuhi syarat menghasilkan null, bukan 0.
 export function calculateCategoryScore(
-  items: readonly QuestionScoreInput[]
+  items: readonly QuestionScoreInput[],
+  mode: ScoreCalculationMode = "EFFECTIVE"
 ): {
   score: number | null;
   answeredCount: number;
@@ -110,7 +158,7 @@ export function calculateCategoryScore(
       continue;
     }
 
-    const effective = resolveEffectiveAnswerScore(item);
+    const effective = resolveEffectiveAnswerScore(item, mode);
     if (effective.score === null || effective.source === null) {
       continue;
     }
@@ -157,7 +205,8 @@ export function calculateOverallStandardScore(
 }
 
 export function calculateStandardScores(
-  items: readonly QuestionScoreInput[]
+  items: readonly QuestionScoreInput[],
+  mode: ScoreCalculationMode = "EFFECTIVE"
 ): StandardScoreResult {
   const grouped = new Map<
     string,
@@ -181,7 +230,7 @@ export function calculateStandardScores(
   const categories: CategoryScoreResult[] = Array.from(grouped.values())
     .sort((a, b) => a.categoryOrder - b.categoryOrder || a.categoryName.localeCompare(b.categoryName))
     .map((group) => {
-      const result = calculateCategoryScore(group.items);
+      const result = calculateCategoryScore(group.items, mode);
       return {
         categoryCode: group.categoryCode,
         categoryName: group.categoryName,
@@ -215,6 +264,55 @@ export function calculateStandardScores(
   };
 }
 
+export function calculateStandardScoreComparison(
+  items: readonly QuestionScoreInput[]
+): StandardScoreComparisonResult {
+  const selfResult = calculateStandardScores(items, "SELF_ONLY");
+  const validatedResult = calculateStandardScores(items, "VALIDATED_ONLY");
+  const validatedByCode = new Map(
+    validatedResult.categories.map((cat) => [cat.categoryCode, cat])
+  );
+
+  let totalValidated = 0;
+  let totalApplicable = 0;
+
+  const categories: CategoryScoreComparison[] = selfResult.categories.map(
+    (selfCat) => {
+      const valCat = validatedByCode.get(selfCat.categoryCode);
+      const validatedCount = valCat?.answeredCount ?? 0;
+      const applicableCount = valCat
+        ? Math.max(0, valCat.totalQuestions - valCat.excludedNaCount)
+        : Math.max(0, selfCat.totalQuestions - selfCat.excludedNaCount);
+      totalValidated += validatedCount;
+      totalApplicable += applicableCount;
+
+      const validatedScore = valCat?.score ?? null;
+      return {
+        categoryCode: selfCat.categoryCode,
+        categoryName: selfCat.categoryName,
+        categoryOrder: selfCat.categoryOrder,
+        selfScore: selfCat.score,
+        validatedScore,
+        delta: calculateScoreDelta(selfCat.score, validatedScore),
+        validatedCount,
+        applicableCount,
+      };
+    }
+  );
+
+  return {
+    selfOverallScore: selfResult.overallScore,
+    validatedOverallScore: validatedResult.overallScore,
+    overallDelta: calculateScoreDelta(
+      selfResult.overallScore,
+      validatedResult.overallScore
+    ),
+    validatedCount: totalValidated,
+    applicableCount: totalApplicable,
+    categories,
+  };
+}
+
 // PRD 7.1: Skor lintas departemen adalah rata-rata departemen yang berpartisipasi.
 // Departemen yang tidak memiliki pertanyaan pada suatu kategori bernilai null dan tidak ikut rata-rata.
 export function calculateCrossDepartmentScore(
@@ -238,10 +336,20 @@ export function calculateFindingPointsSummary(
   };
 
   let totalPoints = 0;
+  let officialCount = 0;
+  let selfCount = 0;
+  const usedSources: Array<"VALIDATED" | "SELF"> = [];
 
   for (const finding of findings) {
     countsByStatus[finding.statusCode] += 1;
     totalPoints += finding.point;
+    const src = finding.source ?? "VALIDATED";
+    if (src === "VALIDATED") {
+      officialCount += 1;
+    } else {
+      selfCount += 1;
+    }
+    usedSources.push(src);
   }
 
   const totalAssessed = findings.length;
@@ -255,6 +363,9 @@ export function calculateFindingPointsSummary(
     maxPossiblePoints,
     pointPercentage,
     countsByStatus,
+    source: combineSources(usedSources),
+    officialCount,
+    selfCount,
   };
 }
 
@@ -306,4 +417,35 @@ export function resolveEffectiveQuestionFindingStatus(input: {
     return null;
   }
   return input.selfStatusCode;
+}
+
+export function resolveQuestionFindingPointInput(input: {
+  officialStatusCode: FindingStatusCode | null;
+  officialPoint: number | null;
+  selfStatusCode: FindingStatusCode | null;
+  isNa: boolean;
+  naApproved: boolean | null;
+  pointByStatus: Readonly<Record<FindingStatusCode, number>>;
+}): FindingPointInput | null {
+  if (input.officialStatusCode !== null) {
+    return {
+      statusCode: input.officialStatusCode,
+      point: input.officialPoint ?? input.pointByStatus[input.officialStatusCode],
+      source: "VALIDATED",
+    };
+  }
+  const effectiveSelf = resolveEffectiveQuestionFindingStatus({
+    officialStatusCode: null,
+    selfStatusCode: input.selfStatusCode,
+    isNa: input.isNa,
+    naApproved: input.naApproved,
+  });
+  if (effectiveSelf === null) {
+    return null;
+  }
+  return {
+    statusCode: effectiveSelf,
+    point: input.pointByStatus[effectiveSelf],
+    source: "SELF",
+  };
 }
