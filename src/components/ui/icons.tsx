@@ -147,3 +147,12 @@ export function ArrowUpIcon({ size = 18, ...props }: IconProps) {
     </svg>
   );
 }
+
+export function ArrowLeftIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, { strokeWidth: 2, ...props })}>
+      <line x1="19" y1="12" x2="5" y2="12" />
+      <polyline points="12 19 5 12 12 5" />
+    </svg>
+  );
+}

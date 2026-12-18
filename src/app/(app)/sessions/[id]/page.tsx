@@ -13,6 +13,7 @@ import {
 } from "@/modules/reports";
 import { AuditeeAssessmentSummaryPanel } from "@/components/charts/AuditeeAssessmentSummaryPanel";
 import { DocumentHeaderBlock } from "@/components/ui/DocumentHeaderBlock";
+import { ArrowLeftIcon } from "@/components/ui/icons";
 import { NeutralMark } from "@/components/ui/StatusMark";
 
 interface PageProps {
@@ -64,11 +65,12 @@ export default async function AuditeeSessionDetailPage({ params }: PageProps) {
       <div>
         <Link
           href="/dashboard"
-          className="text-[13px] font-semibold text-accent hover:underline"
+          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-button border border-line bg-surface px-4 py-1.5 text-[13px] font-semibold text-ink transition-colors hover:border-line-strong hover:bg-paper"
         >
+          <ArrowLeftIcon size={15} />
           Kembali ke Dashboard
         </Link>
-        <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2">
+        <div className="mt-3 flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <h1 className="font-serif text-[26px] font-semibold text-ink">
               {asm.standardCode} ({asm.standardVersion}) - {asm.departmentCode}
@@ -164,12 +166,19 @@ export default async function AuditeeSessionDetailPage({ params }: PageProps) {
         />
       ) : null}
 
-      <div>
+      <div className="flex flex-wrap items-center gap-3">
         <Link
           href={continueHref}
           className="inline-flex min-h-[40px] items-center rounded-button bg-navy-deep px-5 py-2 text-[14px] font-semibold text-white hover:bg-accent"
         >
           {actionLabel}
+        </Link>
+        <Link
+          href="/dashboard"
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-button border border-line bg-surface px-5 py-2 text-[14px] font-semibold text-ink transition-colors hover:border-line-strong hover:bg-paper"
+        >
+          <ArrowLeftIcon size={15} />
+          Kembali ke Dashboard
         </Link>
       </div>
     </div>
