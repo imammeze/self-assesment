@@ -6,9 +6,13 @@ export {
   rejectEvidenceAction,
   uploadFindingEvidenceAction,
   addFindingLinkEvidenceAction,
+  requestEvidenceUploadUrlAction,
+  finalizePresignedEvidenceAction,
 } from "./actions";
+export type { PresignedUploadRequestResult } from "./actions";
 export {
   detectAllowedEvidenceType,
+  getExpectedMimeForFilename,
   isAllowedEvidenceExtension,
   isFilenameCompatibleWithMime,
   isPreviewableMime,

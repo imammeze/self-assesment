@@ -48,7 +48,9 @@ import {
   addAnswerLinkEvidenceAction,
   checkEvidenceHashAction,
   deleteEvidenceAction,
+  finalizePresignedEvidenceAction,
   rejectEvidenceAction,
+  requestEvidenceUploadUrlAction,
   uploadAnswerEvidenceAction,
 } from "@/modules/evidence/actions";
 import { uploadEvidenceWithDedup } from "@/modules/evidence/client-compress";
@@ -911,6 +913,12 @@ function QuestionWorkpaperRow({
         },
         checkHash: checkEvidenceHashAction,
         upload: uploadAnswerEvidenceAction,
+        presigned: {
+          targetType: "answer",
+          targetId: question.id,
+          requestUploadUrl: requestEvidenceUploadUrlAction,
+          finalizeUpload: finalizePresignedEvidenceAction,
+        },
       });
       if (!res.ok) {
         setRowError(res.error);

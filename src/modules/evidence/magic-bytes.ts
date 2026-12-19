@@ -118,6 +118,16 @@ export function isAllowedEvidenceExtension(filename: string): boolean {
   );
 }
 
+export function getExpectedMimeForFilename(filename: string): string | null {
+  const lowerExt = filename.toLowerCase().split(".").pop() ?? "";
+  for (const [mimeType, exts] of Object.entries(ALLOWED_EXTENSIONS_BY_MIME)) {
+    if (exts.includes(lowerExt)) {
+      return mimeType;
+    }
+  }
+  return null;
+}
+
 export function isFilenameCompatibleWithMime(
   filename: string,
   mimeType: string

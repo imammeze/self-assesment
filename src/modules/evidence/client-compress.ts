@@ -1,6 +1,9 @@
 import type { ActionResult } from "@/lib/action-result";
+import type { PresignedUploadRequestResult } from "./actions";
 
 const MAX_IMAGE_DIMENSION = 1920;
+// Sisakan ruang di bawah batas payload 4,5 MB Vercel untuk overhead multipart dan metadata Server Action.
+export const DIRECT_SERVER_ACTION_MAX_BYTES = Math.floor(3.5 * 1024 * 1024);
 
 export interface PreparedClientUpload {
   file: File;
@@ -191,6 +194,25 @@ function buildFormDataWithFields(extraFields: Record<string, string>): FormData 
   return fd;
 }
 
+export interface PresignedUploadHandlers {
+  targetType: "answer" | "finding";
+  targetId: string;
+  requestUploadUrl: (input: {
+    targetType: "answer" | "finding";
+    targetId: string;
+    originalName: string;
+    sizeBytes: number;
+    fileHash: string | null;
+  }) => Promise<ActionResult<PresignedUploadRequestResult>>;
+  finalizeUpload: (input: {
+    targetType: "answer" | "finding";
+    targetId: string;
+    stagingKey: string;
+    originalName: string;
+    description?: string;
+  }) => Promise<ActionResult<{ id: string; originalName: string }>>;
+}
+
 // Mengecek SHA-256 sebelum mengirim biner; jika sudah tersedia di server, langsung memakai referensi storage yang ada.
 export async function uploadEvidenceWithDedup(input: {
   file: File;
@@ -202,9 +224,28 @@ export async function uploadEvidenceWithDedup(input: {
   upload: (
     formData: FormData
   ) => Promise<ActionResult<{ id: string; originalName: string }>>;
+  presigned?: PresignedUploadHandlers;
 }): Promise<ActionResult<{ id: string; originalName: string }>> {
   const { baseFile, isCompressedImage } = await prepareBaseUploadFile(input.file);
   const fileHash = await computeBrowserSha256(baseFile);
+
+  const tryDedupAttach = async (): Promise<
+    ActionResult<{ id: string; originalName: string }> | null
+  > => {
+    if (!fileHash) return null;
+    const dedupFd = buildFormDataWithFields(input.extraFields);
+    dedupFd.append("fileHash", fileHash);
+    dedupFd.append("originalName", baseFile.name);
+
+    const dedupUploadRes = await input.upload(dedupFd);
+    if (dedupUploadRes.ok) {
+      return dedupUploadRes;
+    }
+    if (dedupUploadRes.error !== "EVIDENCE_MISSING_REUPLOAD") {
+      return dedupUploadRes;
+    }
+    return null;
+  };
 
   if (fileHash) {
     const checkRes = await input
@@ -212,17 +253,71 @@ export async function uploadEvidenceWithDedup(input: {
       .catch(() => null);
 
     if (checkRes?.ok && checkRes.data.exists) {
-      const dedupFd = buildFormDataWithFields(input.extraFields);
-      dedupFd.append("fileHash", fileHash);
-      dedupFd.append("originalName", baseFile.name);
+      const dedupResult = await tryDedupAttach();
+      if (dedupResult) return dedupResult;
+    }
+  }
 
-      const dedupUploadRes = await input.upload(dedupFd);
-      if (dedupUploadRes.ok) {
-        return dedupUploadRes;
+  const gzipped = !isCompressedImage
+    ? await gzipFileInBrowser(baseFile)
+    : null;
+  const payloadFile = gzipped ?? baseFile;
+  const encoding = gzipped ? "gzip" : "identity";
+
+  if (
+    payloadFile.size > DIRECT_SERVER_ACTION_MAX_BYTES &&
+    input.presigned
+  ) {
+    const reqRes = await input.presigned.requestUploadUrl({
+      targetType: input.presigned.targetType,
+      targetId: input.presigned.targetId,
+      originalName: baseFile.name,
+      sizeBytes: baseFile.size,
+      fileHash,
+    });
+
+    if (!reqRes.ok) {
+      return reqRes;
+    }
+
+    if (reqRes.data.mode === "dedup") {
+      const dedupResult = await tryDedupAttach();
+      if (dedupResult) return dedupResult;
+    }
+
+    if (reqRes.data.mode === "presigned") {
+      let putRes: Response;
+      try {
+        putRes = await fetch(reqRes.data.uploadUrl, {
+          method: "PUT",
+          headers: {
+            "Content-Type": reqRes.data.contentType,
+          },
+          body: baseFile,
+        });
+      } catch {
+        return {
+          ok: false,
+          error:
+            "Gagal terhubung ke penyimpanan objek untuk mengunggah berkas besar.",
+        };
       }
-      if (dedupUploadRes.error !== "EVIDENCE_MISSING_REUPLOAD") {
-        return dedupUploadRes;
+
+      if (!putRes.ok) {
+        return {
+          ok: false,
+          error:
+            "Gagal mengunggah berkas ke penyimpanan objek. Periksa ukuran berkas atau konfigurasi CORS bucket.",
+        };
       }
+
+      return input.presigned.finalizeUpload({
+        targetType: input.presigned.targetType,
+        targetId: input.presigned.targetId,
+        stagingKey: reqRes.data.stagingKey,
+        originalName: baseFile.name,
+        description: input.extraFields.description,
+      });
     }
   }
 
@@ -230,19 +325,8 @@ export async function uploadEvidenceWithDedup(input: {
   if (fileHash) {
     fullFd.append("fileHash", fileHash);
   }
-
-  if (!isCompressedImage) {
-    const gzipped = await gzipFileInBrowser(baseFile);
-    if (gzipped) {
-      fullFd.append("file", gzipped);
-      fullFd.append("originalName", baseFile.name);
-      fullFd.append("contentEncoding", "gzip");
-      return input.upload(fullFd);
-    }
-  }
-
-  fullFd.append("file", baseFile);
+  fullFd.append("file", payloadFile);
   fullFd.append("originalName", baseFile.name);
-  fullFd.append("contentEncoding", "identity");
+  fullFd.append("contentEncoding", encoding);
   return input.upload(fullFd);
 }

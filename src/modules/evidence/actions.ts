@@ -1,5 +1,6 @@
 "use server";
 
+import crypto from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/lib/db";
@@ -9,6 +10,7 @@ import {
   evaluateAssessmentAccess,
   getCurrentUser,
   type AssessmentAccessTarget,
+  type SessionUser,
 } from "@/lib/rbac";
 import { getStorageDriver } from "@/lib/storage";
 import { recordAuditLog } from "@/modules/audit-log";
@@ -19,7 +21,11 @@ import {
   deleteUnreferencedStorageKeys,
   findReusableEvidenceObject,
 } from "./dedup";
-import { isAllowedEvidenceExtension } from "./magic-bytes";
+import {
+  detectAllowedEvidenceType,
+  getExpectedMimeForFilename,
+  isAllowedEvidenceExtension,
+} from "./magic-bytes";
 import { getMaxEvidenceFileSizeMb } from "./queries";
 import { extractEvidenceFilePayload } from "./server-payload";
 
@@ -214,6 +220,179 @@ async function resolveQuestionAccess(assessmentQuestionId: string) {
   return { question, target };
 }
 
+type ResolvedEvidenceTarget =
+  | {
+      ok: true;
+      targetType: "answer";
+      assessmentQuestionId: string;
+      assessmentId: string;
+      clauseCode: string;
+    }
+  | {
+      ok: true;
+      targetType: "finding";
+      findingId: string;
+      assessmentId: string;
+    }
+  | { ok: false; error: string };
+
+async function resolveEvidenceTarget(
+  user: SessionUser,
+  targetType: "answer" | "finding",
+  targetId: string
+): Promise<ResolvedEvidenceTarget> {
+  if (targetType === "answer") {
+    const resolved = await resolveQuestionAccess(targetId);
+    if (!resolved) return { ok: false, error: "Pertanyaan tidak ditemukan." };
+
+    const access = evaluateAssessmentAccess(user, resolved.target);
+    if (!access.canAnswer) {
+      return {
+        ok: false,
+        error:
+          "Anda tidak dapat menambah evidence pada assessment ini (periksa hak akses atau status assessment).",
+      };
+    }
+
+    return {
+      ok: true,
+      targetType: "answer",
+      assessmentQuestionId: targetId,
+      assessmentId: resolved.target.id,
+      clauseCode: resolved.question.clauseCode,
+    };
+  }
+
+  await syncExpiredOpenPeriods();
+
+  const finding = await db.finding.findUnique({
+    where: { id: targetId },
+    include: {
+      answer: {
+        include: {
+          assessmentQuestion: {
+            include: {
+              assessment: {
+                select: {
+                  id: true,
+                  orgUnitId: true,
+                  status: true,
+                  period: { select: { status: true } },
+                  auditors: { select: { userId: true } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  if (!finding) return { ok: false, error: "Temuan tidak ditemukan." };
+  if (finding.followUpStatus === "CLOSED") {
+    return { ok: false, error: "Temuan sudah ditutup dan tidak dapat diubah." };
+  }
+
+  const asm = finding.answer.assessmentQuestion.assessment;
+  const access = evaluateAssessmentAccess(user, {
+    id: asm.id,
+    orgUnitId: asm.orgUnitId,
+    status: asm.status,
+    periodStatus: asm.period.status,
+    auditorUserIds: asm.auditors.map((a) => a.userId),
+  });
+
+  if (!access.canUpdateMitigationAsAuditee) {
+    return {
+      ok: false,
+      error:
+        "Hanya Auditee departemen terkait yang dapat mengunggah bukti perbaikan.",
+    };
+  }
+
+  return {
+    ok: true,
+    targetType: "finding",
+    findingId: finding.id,
+    assessmentId: asm.id,
+  };
+}
+
+async function persistUploadedEvidenceRecord(params: {
+  target: Extract<ResolvedEvidenceTarget, { ok: true }>;
+  user: SessionUser;
+  stored: Extract<StoredEvidenceResolution, { ok: true }>;
+  description: string;
+}): Promise<ActionResult<{ id: string; originalName: string }>> {
+  const { target, user, stored, description } = params;
+
+  try {
+    const created = await db.$transaction(async (tx) => {
+      let answerId: string | undefined;
+      if (target.targetType === "answer") {
+        const answer = await tx.answer.upsert({
+          where: { assessmentQuestionId: target.assessmentQuestionId },
+          update: {},
+          create: {
+            assessmentQuestionId: target.assessmentQuestionId,
+            createdById: user.id,
+          },
+        });
+        answerId = answer.id;
+      }
+
+      const evidence = await tx.evidence.create({
+        data: {
+          answerId,
+          findingId: target.targetType === "finding" ? target.findingId : undefined,
+          type: "FILE",
+          originalName: stored.originalName,
+          storageKey: stored.storageKey,
+          fileHash: stored.fileHash,
+          mimeType: stored.mimeType,
+          sizeBytes: stored.sizeBytes,
+          description: description || null,
+          createdById: user.id,
+        },
+      });
+
+      await recordAuditLog(tx, {
+        actorId: user.id,
+        actorEmail: user.email,
+        action:
+          target.targetType === "answer"
+            ? "EVIDENCE_FILE_UPLOADED"
+            : "FINDING_EVIDENCE_UPLOADED",
+        entityType: target.targetType === "answer" ? "Evidence" : "Finding",
+        entityId: target.targetType === "answer" ? evidence.id : target.findingId,
+        summary:
+          target.targetType === "answer"
+            ? `Mengunggah berkas evidence '${stored.originalName}' pada klausul ${target.clauseCode}`
+            : `Mengunggah bukti perbaikan '${stored.originalName}' untuk temuan ${target.findingId}`,
+      });
+
+      return evidence;
+    });
+
+    if (target.targetType === "answer") {
+      revalidatePath(`/assessments/${target.assessmentId}`);
+    } else {
+      revalidatePath("/findings");
+    }
+
+    return ok({ id: created.id, originalName: stored.originalName });
+  } catch {
+    if (stored.storedNewFile) {
+      await deleteUnreferencedStorageKeys([stored.storageKey]);
+    }
+    return fail(
+      target.targetType === "answer"
+        ? "Gagal menyimpan berkas evidence."
+        : "Gagal menyimpan bukti perbaikan."
+    );
+  }
+}
+
 export async function uploadAnswerEvidenceAction(
   formData: FormData
 ): Promise<ActionResult<{ id: string; originalName: string }>> {
@@ -230,16 +409,8 @@ export async function uploadAnswerEvidenceAction(
   }
 
   const maxBytes = await getMaxEvidenceBytes();
-
-  const resolved = await resolveQuestionAccess(assessmentQuestionId);
-  if (!resolved) return fail("Pertanyaan tidak ditemukan.");
-
-  const access = evaluateAssessmentAccess(user, resolved.target);
-  if (!access.canAnswer) {
-    return fail(
-      "Anda tidak dapat menambah evidence pada assessment ini (periksa hak akses atau status assessment)."
-    );
-  }
+  const target = await resolveEvidenceTarget(user, "answer", assessmentQuestionId);
+  if (!target.ok) return fail(target.error);
 
   const stored = await resolveOrStoreEvidenceObject(
     formData,
@@ -250,53 +421,12 @@ export async function uploadAnswerEvidenceAction(
     return fail(stored.error);
   }
 
-  try {
-    const created = await db.$transaction(async (tx) => {
-      const answer = await tx.answer.upsert({
-        where: { assessmentQuestionId },
-        update: {},
-        create: {
-          assessmentQuestionId,
-          createdById: user.id,
-        },
-      });
-
-      const evidence = await tx.evidence.create({
-        data: {
-          answerId: answer.id,
-          type: "FILE",
-          originalName: stored.originalName,
-          storageKey: stored.storageKey,
-          fileHash: stored.fileHash,
-          mimeType: stored.mimeType,
-          sizeBytes: stored.sizeBytes,
-          description: description || null,
-          createdById: user.id,
-        },
-      });
-
-      await recordAuditLog(tx, {
-        actorId: user.id,
-        actorEmail: user.email,
-        action: "EVIDENCE_FILE_UPLOADED",
-        entityType: "Evidence",
-        entityId: evidence.id,
-        summary: `Mengunggah berkas evidence '${stored.originalName}' pada klausul ${resolved.question.clauseCode}`,
-      });
-
-      return evidence;
-    });
-
-    revalidatePath(`/assessments/${resolved.target.id}`);
-    return ok({ id: created.id, originalName: stored.originalName });
-  } catch (err) {
-    if (stored.storedNewFile) {
-      await deleteUnreferencedStorageKeys([stored.storageKey]);
-    }
-    return fail(
-      err instanceof Error ? "Gagal menyimpan berkas evidence." : "Terjadi galat."
-    );
-  }
+  return persistUploadedEvidenceRecord({
+    target,
+    user,
+    stored,
+    description,
+  });
 }
 
 export async function addAnswerLinkEvidenceAction(
@@ -540,6 +670,197 @@ export async function rejectEvidenceAction(
   return ok({ id: evidence.id });
 }
 
+const requestPresignedUploadSchema = z.object({
+  targetType: z.enum(["answer", "finding"]),
+  targetId: z.string().min(1).max(64),
+  originalName: z.string().trim().min(1).max(260),
+  sizeBytes: z.number().int().positive(),
+  fileHash: z
+    .string()
+    .trim()
+    .regex(/^[a-f0-9]{64}$/)
+    .nullable()
+    .optional(),
+});
+
+const finalizePresignedUploadSchema = z.object({
+  targetType: z.enum(["answer", "finding"]),
+  targetId: z.string().min(1).max(64),
+  stagingKey: z
+    .string()
+    .trim()
+    .regex(/^staging\/[a-f0-9-]{36}\.[a-z0-9]+$/),
+  originalName: z.string().trim().min(1).max(260),
+  description: z.string().trim().max(500).optional(),
+});
+
+export type PresignedUploadRequestResult =
+  | { mode: "direct" }
+  | { mode: "dedup" }
+  | {
+      mode: "presigned";
+      uploadUrl: string;
+      stagingKey: string;
+      contentType: string;
+    };
+
+export async function requestEvidenceUploadUrlAction(
+  input: unknown
+): Promise<ActionResult<PresignedUploadRequestResult>> {
+  const user = await getCurrentUser();
+  if (!user) return fail("Sesi Anda sudah berakhir. Silakan masuk kembali.");
+
+  const parsed = requestPresignedUploadSchema.safeParse(input);
+  if (!parsed.success) {
+    return fail("Permintaan unggahan berkas tidak valid.");
+  }
+
+  const target = await resolveEvidenceTarget(
+    user,
+    parsed.data.targetType,
+    parsed.data.targetId
+  );
+  if (!target.ok) return fail(target.error);
+
+  const sanitizedName = sanitizeDisplayFilename(parsed.data.originalName);
+  const expectedMime = getExpectedMimeForFilename(sanitizedName);
+  if (!isAllowedEvidenceExtension(sanitizedName) || !expectedMime) {
+    return fail(
+      "Tipe berkas tidak diizinkan. Format yang diterima: PDF, PNG, JPG, WebP, DOCX, XLSX, PPTX, DOC, XLS."
+    );
+  }
+
+  const maxBytes = await getMaxEvidenceBytes();
+  const maxMb = Math.round(maxBytes / (1024 * 1024));
+  if (parsed.data.sizeBytes > maxBytes) {
+    return fail(`Ukuran berkas melebihi batas maksimum ${maxMb} MB.`);
+  }
+
+  if (parsed.data.fileHash) {
+    const reusable = await findReusableEvidenceObject(
+      parsed.data.fileHash,
+      sanitizedName
+    );
+    if (reusable) {
+      return ok({ mode: "dedup" });
+    }
+  }
+
+  const driver = getStorageDriver();
+  if (!driver.createPresignedPutUrl) {
+    return ok({ mode: "direct" });
+  }
+
+  const ext = sanitizedName.toLowerCase().split(".").pop() ?? "bin";
+  const stagingKey = `staging/${crypto.randomUUID()}.${ext}`;
+  const uploadUrl = await driver.createPresignedPutUrl({
+    key: stagingKey,
+    contentType: expectedMime,
+    expiresInSeconds: 120,
+  });
+
+  return ok({
+    mode: "presigned",
+    uploadUrl,
+    stagingKey,
+    contentType: expectedMime,
+  });
+}
+
+export async function finalizePresignedEvidenceAction(
+  input: unknown
+): Promise<ActionResult<{ id: string; originalName: string }>> {
+  const user = await getCurrentUser();
+  if (!user) return fail("Sesi Anda sudah berakhir. Silakan masuk kembali.");
+
+  const parsed = finalizePresignedUploadSchema.safeParse(input);
+  if (!parsed.success) {
+    return fail("Konfirmasi unggahan berkas tidak valid.");
+  }
+
+  const target = await resolveEvidenceTarget(
+    user,
+    parsed.data.targetType,
+    parsed.data.targetId
+  );
+  if (!target.ok) return fail(target.error);
+
+  const driver = getStorageDriver();
+  if (!driver.inspectObject || !driver.promoteObject) {
+    return fail("Driver penyimpanan tidak mendukung verifikasi presigned URL.");
+  }
+
+  const { stagingKey } = parsed.data;
+  const sanitizedName = sanitizeDisplayFilename(parsed.data.originalName);
+  const maxBytes = await getMaxEvidenceBytes();
+  const maxMb = Math.round(maxBytes / (1024 * 1024));
+
+  let storedResolution: Extract<StoredEvidenceResolution, { ok: true }> | null =
+    null;
+
+  try {
+    const inspected = await driver.inspectObject(stagingKey, maxBytes);
+    if (!inspected) {
+      return fail("Berkas unggahan tidak ditemukan di penyimpanan.");
+    }
+    if (inspected.tooLarge || inspected.sizeBytes > maxBytes) {
+      return fail(`Ukuran berkas melebihi batas maksimum ${maxMb} MB.`);
+    }
+    if (inspected.sizeBytes <= 0) {
+      return fail("Berkas unggahan kosong.");
+    }
+
+    const detected = detectAllowedEvidenceType(
+      inspected.headerBytes,
+      sanitizedName
+    );
+    if (!detected) {
+      return fail(
+        "Tipe berkas tidak diizinkan atau isi berkas tidak cocok dengan ekstensinya. Format yang diterima: PDF, PNG, JPG, WebP, DOCX, XLSX, PPTX, DOC, XLS."
+      );
+    }
+
+    const reusable = await findReusableEvidenceObject(
+      inspected.sha256Hex,
+      sanitizedName
+    );
+    if (reusable) {
+      storedResolution = {
+        ok: true,
+        ...reusable,
+        originalName: sanitizedName,
+        storedNewFile: false,
+      };
+    } else {
+      const finalKey = buildContentAddressedStorageKey(
+        inspected.sha256Hex,
+        detected.extension
+      );
+      await driver.promoteObject(stagingKey, finalKey);
+      storedResolution = {
+        ok: true,
+        storageKey: finalKey,
+        fileHash: inspected.sha256Hex,
+        mimeType: detected.mimeType,
+        sizeBytes: inspected.sizeBytes,
+        originalName: sanitizedName,
+        storedNewFile: true,
+      };
+    }
+  } finally {
+    if (!storedResolution?.storedNewFile) {
+      await driver.deleteObject(stagingKey).catch(() => undefined);
+    }
+  }
+
+  return persistUploadedEvidenceRecord({
+    target,
+    user,
+    stored: storedResolution,
+    description: parsed.data.description?.trim() ?? "",
+  });
+}
+
 export async function uploadFindingEvidenceAction(
   formData: FormData
 ): Promise<ActionResult<{ id: string; originalName: string }>> {
@@ -552,47 +873,8 @@ export async function uploadFindingEvidenceAction(
   if (!findingId) return fail("Temuan tidak ditemukan.");
 
   const maxBytes = await getMaxEvidenceBytes();
-
-  const finding = await db.finding.findUnique({
-    where: { id: findingId },
-    include: {
-      answer: {
-        include: {
-          assessmentQuestion: {
-            include: {
-              assessment: {
-                select: {
-                  id: true,
-                  orgUnitId: true,
-                  status: true,
-                  period: { select: { status: true } },
-                  auditors: { select: { userId: true } },
-                },
-              },
-            },
-          },
-        },
-      },
-    },
-  });
-
-  if (!finding) return fail("Temuan tidak ditemukan.");
-  if (finding.followUpStatus === "CLOSED") {
-    return fail("Temuan sudah ditutup dan tidak dapat diubah.");
-  }
-
-  const asm = finding.answer.assessmentQuestion.assessment;
-  const access = evaluateAssessmentAccess(user, {
-    id: asm.id,
-    orgUnitId: asm.orgUnitId,
-    status: asm.status,
-    periodStatus: asm.period.status,
-    auditorUserIds: asm.auditors.map((a) => a.userId),
-  });
-
-  if (!access.canUpdateMitigationAsAuditee) {
-    return fail("Hanya Auditee departemen terkait yang dapat mengunggah bukti perbaikan.");
-  }
+  const target = await resolveEvidenceTarget(user, "finding", findingId);
+  if (!target.ok) return fail(target.error);
 
   const stored = await resolveOrStoreEvidenceObject(
     formData,
@@ -603,40 +885,12 @@ export async function uploadFindingEvidenceAction(
     return fail(stored.error);
   }
 
-  try {
-    const created = await db.$transaction(async (tx) => {
-      const ev = await tx.evidence.create({
-        data: {
-          findingId: finding.id,
-          type: "FILE",
-          originalName: stored.originalName,
-          storageKey: stored.storageKey,
-          fileHash: stored.fileHash,
-          mimeType: stored.mimeType,
-          sizeBytes: stored.sizeBytes,
-          description: description || null,
-          createdById: user.id,
-        },
-      });
-      await recordAuditLog(tx, {
-        actorId: user.id,
-        actorEmail: user.email,
-        action: "FINDING_EVIDENCE_UPLOADED",
-        entityType: "Finding",
-        entityId: finding.id,
-        summary: `Mengunggah bukti perbaikan '${stored.originalName}' untuk temuan ${finding.id}`,
-      });
-      return ev;
-    });
-
-    revalidatePath("/findings");
-    return ok({ id: created.id, originalName: stored.originalName });
-  } catch {
-    if (stored.storedNewFile) {
-      await deleteUnreferencedStorageKeys([stored.storageKey]);
-    }
-    return fail("Gagal menyimpan bukti perbaikan.");
-  }
+  return persistUploadedEvidenceRecord({
+    target,
+    user,
+    stored,
+    description,
+  });
 }
 
 export async function addFindingLinkEvidenceAction(

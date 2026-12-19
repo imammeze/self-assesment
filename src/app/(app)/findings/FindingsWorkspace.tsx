@@ -16,6 +16,8 @@ import {
 import {
   addFindingLinkEvidenceAction,
   checkEvidenceHashAction,
+  finalizePresignedEvidenceAction,
+  requestEvidenceUploadUrlAction,
   uploadFindingEvidenceAction,
 } from "@/modules/evidence/actions";
 import { uploadEvidenceWithDedup } from "@/modules/evidence/client-compress";
@@ -149,6 +151,12 @@ export function FindingsWorkspace({
         },
         checkHash: checkEvidenceHashAction,
         upload: uploadFindingEvidenceAction,
+        presigned: {
+          targetType: "finding",
+          targetId: findingId,
+          requestUploadUrl: requestEvidenceUploadUrlAction,
+          finalizeUpload: finalizePresignedEvidenceAction,
+        },
       });
       if (!res.ok) {
         setFeedback({ tone: "err", text: res.error });
