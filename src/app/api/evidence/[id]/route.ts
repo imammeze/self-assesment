@@ -101,18 +101,44 @@ export async function GET(
   }
 
   try {
-    const fileBuffer = await getStorageDriver().getObject(evidence.storageKey);
+    const driver = getStorageDriver();
     const filename = sanitizeDisplayFilename(evidence.originalName ?? "evidence");
     const wantInline =
       request.nextUrl.searchParams.get("preview") === "1" &&
       isPreviewableMime(evidence.mimeType);
+    const contentType = evidence.mimeType ?? "application/octet-stream";
+    const contentDisposition = `${wantInline ? "inline" : "attachment"}; filename="${filename}"`;
+
+    if (driver.createPresignedGetUrl) {
+      const objectExists = await driver.exists(evidence.storageKey);
+      if (!objectExists) {
+        return NextResponse.json(
+          { error: "Berkas tidak dapat dibaca dari penyimpanan." },
+          { status: 404 }
+        );
+      }
+      const signedUrl = await driver.createPresignedGetUrl({
+        key: evidence.storageKey,
+        responseContentType: contentType,
+        responseContentDisposition: contentDisposition,
+        expiresInSeconds: 60,
+      });
+      return NextResponse.redirect(signedUrl, {
+        status: 302,
+        headers: {
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+
+    const fileBuffer = await driver.getObject(evidence.storageKey);
 
     return new NextResponse(new Uint8Array(fileBuffer), {
       status: 200,
       headers: {
-        "Content-Type": evidence.mimeType ?? "application/octet-stream",
+        "Content-Type": contentType,
         "Content-Length": String(fileBuffer.length),
-        "Content-Disposition": `${wantInline ? "inline" : "attachment"}; filename="${filename}"`,
+        "Content-Disposition": contentDisposition,
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "private, no-store",
       },
