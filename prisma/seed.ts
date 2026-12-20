@@ -27,7 +27,7 @@ const INITIAL_STANDARDS = [
   {
     code: "ISO-37001",
     name: "ISO 37001",
-    version: "2016",
+    version: "2025",
     description: "Sistem Manajemen Anti Penyuapan",
   },
 ] as const;
