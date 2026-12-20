@@ -22,7 +22,7 @@ export interface AdminLiveChartsSectionProps {
   initialFindingByDepartment: DepartmentFindingStatusCounts[];
 }
 
-const POLL_INTERVAL_MS = 5000;
+const POLL_INTERVAL_MS = 30000;
 
 export function AdminLiveChartsSection({
   periodId,
@@ -119,7 +119,7 @@ export function AdminLiveChartsSection({
               aria-hidden="true"
             />
             <span>
-              Real-time (tiap 5 dtk)
+              Otomatis (tiap 30 dtk)
               {lastUpdatedIso ? ` | Diperbarui ${formatTimeWib(lastUpdatedIso)}` : ""}
             </span>
           </span>

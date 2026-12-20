@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import {
@@ -189,68 +190,77 @@ export function evaluateAssessmentAccess(
   };
 }
 
-export async function getCurrentUser(): Promise<SessionUser | null> {
-  const rawToken = await getSessionTokenFromCookie();
-  if (!rawToken) {
-    return null;
-  }
+const withRequestCache =
+  typeof cache === "function"
+    ? cache
+    : <T extends (...args: never[]) => unknown>(fn: T): T => fn;
 
-  const tokenHash = hashToken(rawToken);
-  const session = await db.userSession.findUnique({
-    where: { tokenHash },
-    include: {
-      user: {
-        include: {
-          orgUnits: { select: { orgUnitId: true } },
-          competencies: { select: { standardId: true } },
-          auditorAssignments: { select: { assessmentId: true } },
+export const getCurrentUser = withRequestCache(
+  async (): Promise<SessionUser | null> => {
+    const rawToken = await getSessionTokenFromCookie();
+    if (!rawToken) {
+      return null;
+    }
+
+    const tokenHash = hashToken(rawToken);
+    const session = await db.userSession.findUnique({
+      where: { tokenHash },
+      include: {
+        user: {
+          include: {
+            orgUnits: { select: { orgUnitId: true } },
+            competencies: { select: { standardId: true } },
+            auditorAssignments: { select: { assessmentId: true } },
+          },
         },
       },
-    },
-  });
+    });
 
-  if (!session || session.expiresAt <= new Date() || !session.user.isActive) {
-    return null;
+    if (!session || session.expiresAt <= new Date() || !session.user.isActive) {
+      return null;
+    }
+
+    const orgUnitIds = session.user.orgUnits.map((u) => u.orgUnitId);
+    const blockedAuditUnitIds =
+      orgUnitIds.length > 0
+        ? expandDescendantUnitIds(
+            orgUnitIds,
+            await db.orgUnit.findMany({ select: { id: true, parentId: true } })
+          )
+        : [];
+
+    const competencyStandardIds = session.user.competencies.map(
+      (c) => c.standardId
+    );
+    const assignedAssessmentIds = session.user.auditorAssignments.map(
+      (a) => a.assessmentId
+    );
+
+    const availableRoles = deriveAvailableRoles({
+      isAdmin: session.user.isAdmin,
+      orgUnitIds,
+      competencyStandardIds,
+      assignedAssessmentIds,
+    });
+
+    const preferredRole = await getActiveRoleCookie();
+    const activeRole = resolveActiveRole(availableRoles, preferredRole);
+
+    return {
+      id: session.user.id,
+      email: session.user.email,
+      name: session.user.name,
+      isAdmin: session.user.isAdmin,
+      mustChangePassword: session.user.mustChangePassword,
+      orgUnitIds,
+      blockedAuditUnitIds,
+      competencyStandardIds,
+      assignedAssessmentIds,
+      availableRoles,
+      activeRole,
+    };
   }
-
-  const orgUnitIds = session.user.orgUnits.map((u) => u.orgUnitId);
-  const blockedAuditUnitIds =
-    orgUnitIds.length > 0
-      ? expandDescendantUnitIds(
-          orgUnitIds,
-          await db.orgUnit.findMany({ select: { id: true, parentId: true } })
-        )
-      : [];
-
-  const competencyStandardIds = session.user.competencies.map((c) => c.standardId);
-  const assignedAssessmentIds = session.user.auditorAssignments.map(
-    (a) => a.assessmentId
-  );
-
-  const availableRoles = deriveAvailableRoles({
-    isAdmin: session.user.isAdmin,
-    orgUnitIds,
-    competencyStandardIds,
-    assignedAssessmentIds,
-  });
-
-  const preferredRole = await getActiveRoleCookie();
-  const activeRole = resolveActiveRole(availableRoles, preferredRole);
-
-  return {
-    id: session.user.id,
-    email: session.user.email,
-    name: session.user.name,
-    isAdmin: session.user.isAdmin,
-    mustChangePassword: session.user.mustChangePassword,
-    orgUnitIds,
-    blockedAuditUnitIds,
-    competencyStandardIds,
-    assignedAssessmentIds,
-    availableRoles,
-    activeRole,
-  };
-}
+);
 
 export function canAccessMonitoringDashboard(
   user: Pick<

@@ -138,11 +138,17 @@ async function fetchAdminPeriodAssessments(periodId: string, standardId: string)
   return db.assessment.findMany({
     where: { periodId, standardId },
     orderBy: { orgUnit: { code: "asc" } },
-    include: {
+    select: {
+      id: true,
+      status: true,
       orgUnit: { select: { id: true, code: true, name: true } },
       questions: {
         orderBy: [{ categoryOrder: "asc" }, { sortOrder: "asc" }],
-        include: {
+        select: {
+          categoryCode: true,
+          categoryName: true,
+          categoryOrder: true,
+          weight: true,
           options: { select: { score: true } },
           answer: {
             select: {
@@ -600,10 +606,80 @@ export async function getAdminDashboardData(
     };
   }
 
-  const assessments = await fetchAdminPeriodAssessments(
-    selectedPeriod.id,
-    selectedStandard.id
-  );
+  // Tren lintas periode untuk standar terpilih (maks 6 periode terakhir)
+  const trendPeriods = periods.slice(0, 6).reverse();
+  const otherTrendPeriodIds = trendPeriods
+    .map((p) => p.id)
+    .filter((id) => id !== selectedPeriod.id);
+
+  // Temuan lewat tenggat (semua periode aktif/terbuka)
+  const todayUtc = new Date();
+  todayUtc.setUTCHours(0, 0, 0, 0);
+
+  const [assessments, trendAssessments, overdueRows] = await Promise.all([
+    fetchAdminPeriodAssessments(selectedPeriod.id, selectedStandard.id),
+    otherTrendPeriodIds.length > 0
+      ? db.assessment.findMany({
+          where: {
+            periodId: { in: otherTrendPeriodIds },
+            standardId: selectedStandard.id,
+          },
+          select: {
+            periodId: true,
+            questions: {
+              select: {
+                categoryCode: true,
+                categoryName: true,
+                categoryOrder: true,
+                weight: true,
+                options: { select: { score: true } },
+                answer: {
+                  select: {
+                    isNa: true,
+                    naApproved: true,
+                    selfOption: { select: { score: true } },
+                    validatedOption: { select: { score: true } },
+                  },
+                },
+              },
+            },
+          },
+        })
+      : Promise.resolve([]),
+    db.finding.findMany({
+      where: {
+        followUpStatus: { not: "CLOSED" },
+        dueDate: { lt: todayUtc },
+      },
+      orderBy: { dueDate: "asc" },
+      take: 25,
+      select: {
+        id: true,
+        pointSnapshot: true,
+        dueDate: true,
+        picName: true,
+        followUpStatus: true,
+        statusConfig: { select: { code: true, label: true } },
+        answer: {
+          select: {
+            assessmentQuestion: {
+              select: {
+                clauseCode: true,
+                assessment: {
+                  select: {
+                    id: true,
+                    orgUnit: { select: { id: true, code: true } },
+                    standard: { select: { code: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    }),
+  ]);
+
   const {
     categories,
     departments,
@@ -625,29 +701,15 @@ export async function getAdminDashboardData(
     validatedFindingSummary,
   } = buildAdminAssessmentMetrics(assessments, legend);
 
-  // Tren lintas periode untuk standar terpilih (maks 6 periode terakhir)
-  const trendPeriods = periods.slice(0, 6).reverse();
-  const trendAssessments = await db.assessment.findMany({
-    where: {
-      periodId: { in: trendPeriods.map((p) => p.id) },
-      standardId: selectedStandard.id,
-    },
-    include: {
-      questions: {
-        include: {
-          options: { select: { score: true } },
-          answer: {
-            include: {
-              selfOption: { select: { score: true } },
-              validatedOption: { select: { score: true } },
-            },
-          },
-        },
-      },
-    },
-  });
-
   const periodTrend = trendPeriods.map((p) => {
+    if (p.id === selectedPeriod.id) {
+      return {
+        periodId: p.id,
+        periodName: p.name,
+        overallScore: overallCrossDepartmentScore,
+      };
+    }
+
     const pAsms = trendAssessments.filter((a) => a.periodId === p.id);
     const deptScores = pAsms.map((asm) => {
       const inputs = asm.questions.map((q) => ({
@@ -668,36 +730,6 @@ export async function getAdminDashboardData(
       periodName: p.name,
       overallScore: calculateCrossDepartmentScore(deptScores),
     };
-  });
-
-  // Temuan lewat tenggat (semua periode aktif/terbuka)
-  const todayUtc = new Date();
-  todayUtc.setUTCHours(0, 0, 0, 0);
-
-  const overdueRows = await db.finding.findMany({
-    where: {
-      followUpStatus: { not: "CLOSED" },
-      dueDate: { lt: todayUtc },
-    },
-    orderBy: { dueDate: "asc" },
-    take: 25,
-    include: {
-      statusConfig: true,
-      answer: {
-        include: {
-          assessmentQuestion: {
-            include: {
-              assessment: {
-                include: {
-                  orgUnit: { select: { id: true, code: true } },
-                  standard: { select: { code: true } },
-                },
-              },
-            },
-          },
-        },
-      },
-    },
   });
 
   const overdueFindings = overdueRows.map((row) => ({
