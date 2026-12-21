@@ -1,13 +1,15 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
 import { fail, ok, type ActionResult } from "@/lib/action-result";
 import { getCurrentUser } from "@/lib/rbac";
 import { recordAuditLog } from "@/modules/audit-log";
 import {
+  buildExcelImportBatchPlan,
   parseQuestionWorkbook,
-  resolveImportTargetUnits,
   type ExcelImportPreview,
 } from "./excel-import";
 import {
@@ -461,6 +463,17 @@ export async function previewExcelImportAction(
   }
 }
 
+const IMPORT_BATCH_SIZE = 500;
+
+async function insertInChunks<T>(
+  items: T[],
+  insertFn: (batch: T[]) => Promise<unknown>
+) {
+  for (let offset = 0; offset < items.length; offset += IMPORT_BATCH_SIZE) {
+    await insertFn(items.slice(offset, offset + IMPORT_BATCH_SIZE));
+  }
+}
+
 export async function commitExcelImportAction(
   formData: FormData
 ): Promise<
@@ -506,131 +519,89 @@ export async function commitExcelImportAction(
   const unitByCode = new Map(
     allUnits.map((u) => [u.code.toUpperCase(), u.id])
   );
-  const unknownUnits = new Set<string>();
 
-  const importedCount = await db.$transaction(async (tx) => {
-    const existingCategories = await tx.category.findMany({
-      where: { standardId },
-      select: { id: true, name: true, code: true, sortOrder: true },
-    });
-    const categoryByName = new Map(
-      existingCategories.map((c) => [c.name.trim().toLowerCase(), c.id])
-    );
-    let nextCategoryOrder = existingCategories.length + 1;
+  try {
+    const result = await db.$transaction(
+      async (tx) => {
+        const [existingCategories, existingClauses] = await Promise.all([
+          tx.category.findMany({
+            where: { standardId },
+            select: { id: true, name: true, code: true, sortOrder: true },
+          }),
+          tx.clause.findMany({
+            where: { standardId },
+            select: { id: true, code: true, sortOrder: true },
+          }),
+        ]);
 
-    const existingClauses = await tx.clause.findMany({
-      where: { standardId },
-      select: { id: true, code: true },
-    });
-    const clauseByCode = new Map(
-      existingClauses.map((c) => [c.code.trim().toUpperCase(), c.id])
-    );
-    let nextClauseOrder = existingClauses.length + 1;
-
-    let count = 0;
-
-    for (const row of preview.validRows) {
-      const catKey = row.categoryName.trim().toLowerCase();
-      let categoryId = categoryByName.get(catKey);
-      if (!categoryId) {
-        const slugCode = `CAT-${nextCategoryOrder}`;
-        const createdCategory = await tx.category.create({
-          data: {
-            standardId,
-            code: slugCode,
-            name: row.categoryName.trim(),
-            sortOrder: nextCategoryOrder,
-            createdById: admin.id,
-          },
-        });
-        categoryId = createdCategory.id;
-        categoryByName.set(catKey, categoryId);
-        nextCategoryOrder += 1;
-      }
-
-      const clauseKey = row.clauseCode.trim().toUpperCase();
-      let clauseId = clauseByCode.get(clauseKey);
-      if (!clauseId) {
-        const createdClause = await tx.clause.create({
-          data: {
-            standardId,
-            categoryId,
-            code: row.clauseCode.trim(),
-            title: row.clauseTitle.trim(),
-            sortOrder: nextClauseOrder,
-            createdById: admin.id,
-          },
-        });
-        clauseId = createdClause.id;
-        clauseByCode.set(clauseKey, clauseId);
-        nextClauseOrder += 1;
-      }
-
-      const targetResolution = resolveImportTargetUnits(row, unitByCode);
-      for (const code of targetResolution.unknownCodes) {
-        unknownUnits.add(code);
-      }
-
-      const effectiveAllUnits = targetResolution.allUnits;
-      const matchedUnitIds = targetResolution.matchedUnitIds;
-
-      await tx.question.create({
-        data: {
+        const plan = buildExcelImportBatchPlan({
           standardId,
-          categoryId,
-          clauseId,
-          text: row.questionText,
-          weight: row.weight,
-          evidenceGuidance: row.evidenceGuidance,
-          allowNa: row.allowNa,
-          allUnits: effectiveAllUnits,
-          sortOrder: count + 1,
-          createdById: admin.id,
-          options: {
-            create: row.options.map((opt) => ({
-              label: opt.label,
-              score: opt.score,
-              sortOrder: opt.sortOrder,
-              createdById: admin.id,
-            })),
+          adminId: admin.id,
+          validRows: preview.validRows,
+          existingCategories,
+          existingClauses,
+          unitByCode,
+          generateId: randomUUID,
+        });
+
+        await insertInChunks(plan.newCategories, (batch) =>
+          tx.category.createMany({ data: batch })
+        );
+        await insertInChunks(plan.newClauses, (batch) =>
+          tx.clause.createMany({ data: batch })
+        );
+        await insertInChunks(plan.newQuestions, (batch) =>
+          tx.question.createMany({ data: batch })
+        );
+        await insertInChunks(plan.newOptions, (batch) =>
+          tx.questionOption.createMany({ data: batch })
+        );
+        await insertInChunks(plan.newTargets, (batch) =>
+          tx.questionTargetUnit.createMany({ data: batch })
+        );
+
+        const count = plan.newQuestions.length;
+
+        await recordAuditLog(tx, {
+          actorId: admin.id,
+          actorEmail: admin.email,
+          action: "QUESTIONS_IMPORTED_EXCEL",
+          entityType: "IsoStandard",
+          entityId: standardId,
+          summary: `Mengimpor ${count} pertanyaan ke ${standard.code} dari lembar '${preview.sheetName}' (${preview.issues.length} baris tidak lengkap dilewati)`,
+          metadata: {
+            sheetName: preview.sheetName,
+            importedCount: count,
+            skippedIssueCount: preview.issues.length,
+            unknownDepartments: plan.unknownDepartments,
           },
-          targets:
-            !effectiveAllUnits && matchedUnitIds.length > 0
-              ? {
-                  create: matchedUnitIds.map((orgUnitId) => ({
-                    orgUnitId,
-                  })),
-                }
-              : undefined,
-        },
-      });
+        });
 
-      count += 1;
-    }
-
-    await recordAuditLog(tx, {
-      actorId: admin.id,
-      actorEmail: admin.email,
-      action: "QUESTIONS_IMPORTED_EXCEL",
-      entityType: "IsoStandard",
-      entityId: standardId,
-      summary: `Mengimpor ${count} pertanyaan ke ${standard.code} dari lembar '${preview.sheetName}' (${preview.issues.length} baris tidak lengkap dilewati)`,
-      metadata: {
-        sheetName: preview.sheetName,
-        importedCount: count,
-        skippedIssueCount: preview.issues.length,
-        unknownDepartments: Array.from(unknownUnits),
+        return {
+          importedCount: count,
+          unknownDepartments: plan.unknownDepartments,
+        };
       },
+      // Beri ruang waktu lebih longgar untuk jaringan DB cloud selain batching createMany.
+      { maxWait: 10_000, timeout: 60_000 }
+    );
+
+    revalidatePath("/admin/questions");
+    revalidatePath("/admin/standards");
+    return ok({
+      importedCount: result.importedCount,
+      skippedIssueCount: preview.issues.length,
+      unknownDepartments: result.unknownDepartments,
     });
-
-    return count;
-  });
-
-  revalidatePath("/admin/questions");
-  revalidatePath("/admin/standards");
-  return ok({
-    importedCount,
-    skippedIssueCount: preview.issues.length,
-    unknownDepartments: Array.from(unknownUnits),
-  });
+  } catch (err) {
+    if (
+      err instanceof Prisma.PrismaClientKnownRequestError &&
+      err.code === "P2028"
+    ) {
+      return fail(
+        "Waktu penyimpanan impor habis sebelum selesai. Silakan coba lagi atau pecah berkas menjadi beberapa bagian."
+      );
+    }
+    return fail("Gagal menyimpan data impor ke basis data. Silakan coba lagi.");
+  }
 }

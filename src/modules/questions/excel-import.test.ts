@@ -1,6 +1,10 @@
 import ExcelJS from "exceljs";
 import { describe, expect, it } from "vitest";
-import { parseQuestionWorkbook, resolveImportTargetUnits } from "./excel-import";
+import {
+  buildExcelImportBatchPlan,
+  parseQuestionWorkbook,
+  resolveImportTargetUnits,
+} from "./excel-import";
 
 async function buildWorkbookBuffer(
   rows: Array<Array<string | number | null>>,
@@ -188,5 +192,108 @@ describe("parseQuestionWorkbook (PRD 6.3 & K3)", () => {
       matchedUnitIds: [],
       unknownCodes: ["TOP"],
     });
+  });
+
+  it("menyusun batch plan impor massal tanpa bentrok kode kategori dan tanpa duplikasi klausul", () => {
+    let seq = 0;
+    const plan = buildExcelImportBatchPlan({
+      standardId: "std-1",
+      adminId: "admin-1",
+      existingCategories: [
+        {
+          id: "cat-existing",
+          name: "Context of the Organization",
+          code: "CAT-2",
+          sortOrder: 3,
+        },
+      ],
+      existingClauses: [
+        { id: "cls-existing", code: "4.1", sortOrder: 1 },
+      ],
+      unitByCode: new Map([
+        ["HCM", "unit-hcm"],
+        ["PLO", "unit-plo"],
+      ]),
+      generateId: () => `id-${++seq}`,
+      validRows: [
+        {
+          rowNumber: 2,
+          categoryName: "Context of the Organization",
+          clauseCode: "4.1",
+          clauseTitle: "Memahami Organisasi",
+          questionText: "Pertanyaan 1?",
+          departmentCodes: ["HCM"],
+          allDepartments: false,
+          weight: 1,
+          evidenceGuidance: null,
+          allowNa: false,
+          options: [
+            { label: "Tidak ada", score: 10, sortOrder: 1 },
+            { label: "Lengkap", score: 100, sortOrder: 2 },
+          ],
+        },
+        {
+          rowNumber: 3,
+          categoryName: "Leadership",
+          clauseCode: "5.1",
+          clauseTitle: "Kepemimpinan",
+          questionText: "Pertanyaan 2?",
+          departmentCodes: ["HCM", "UNKNOWN"],
+          allDepartments: false,
+          weight: 2,
+          evidenceGuidance: "SK Kebijakan",
+          allowNa: true,
+          options: [
+            { label: "Belum", score: 20, sortOrder: 1 },
+            { label: "Sudah", score: 100, sortOrder: 2 },
+          ],
+        },
+        {
+          rowNumber: 4,
+          categoryName: "Leadership",
+          clauseCode: "5.1",
+          clauseTitle: "Kepemimpinan",
+          questionText: "Pertanyaan 3?",
+          departmentCodes: [],
+          allDepartments: true,
+          weight: 1,
+          evidenceGuidance: null,
+          allowNa: false,
+          options: [
+            { label: "Belum", score: 20, sortOrder: 1 },
+            { label: "Sudah", score: 100, sortOrder: 2 },
+          ],
+        },
+      ],
+    });
+
+    expect(plan.newCategories).toHaveLength(1);
+    expect(plan.newCategories[0]).toMatchObject({
+      code: "CAT-3",
+      name: "Leadership",
+      sortOrder: 4,
+    });
+    expect(plan.newClauses).toHaveLength(1);
+    expect(plan.newClauses[0]).toMatchObject({
+      code: "5.1",
+      categoryId: plan.newCategories[0]!.id,
+      sortOrder: 2,
+    });
+    expect(plan.newQuestions).toHaveLength(3);
+    expect(plan.newQuestions[0]).toMatchObject({
+      categoryId: "cat-existing",
+      clauseId: "cls-existing",
+      sortOrder: 1,
+      allUnits: false,
+    });
+    expect(plan.newQuestions[2]).toMatchObject({
+      categoryId: plan.newCategories[0]!.id,
+      clauseId: plan.newClauses[0]!.id,
+      sortOrder: 3,
+      allUnits: true,
+    });
+    expect(plan.newOptions).toHaveLength(6);
+    expect(plan.newTargets).toHaveLength(2);
+    expect(plan.unknownDepartments).toEqual(["UNKNOWN"]);
   });
 });

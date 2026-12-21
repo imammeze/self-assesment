@@ -529,3 +529,199 @@ export async function parseQuestionWorkbook(
     issues,
   };
 }
+
+export interface ExcelImportBatchPlan {
+  newCategories: Array<{
+    id: string;
+    standardId: string;
+    code: string;
+    name: string;
+    sortOrder: number;
+    createdById: string;
+  }>;
+  newClauses: Array<{
+    id: string;
+    standardId: string;
+    categoryId: string;
+    code: string;
+    title: string;
+    sortOrder: number;
+    createdById: string;
+  }>;
+  newQuestions: Array<{
+    id: string;
+    standardId: string;
+    categoryId: string;
+    clauseId: string;
+    text: string;
+    weight: number;
+    evidenceGuidance: string | null;
+    allowNa: boolean;
+    allUnits: boolean;
+    sortOrder: number;
+    createdById: string;
+  }>;
+  newOptions: Array<{
+    id: string;
+    questionId: string;
+    label: string;
+    score: number;
+    sortOrder: number;
+    createdById: string;
+  }>;
+  newTargets: Array<{
+    id: string;
+    questionId: string;
+    orgUnitId: string;
+  }>;
+  unknownDepartments: string[];
+}
+
+/**
+ * Menyusun rencana sisip massal dari baris Excel valid agar impor berjalan dengan
+ * beberapa kueri batch dan tidak melebihi batas waktu transaksi interaktif Prisma.
+ */
+export function buildExcelImportBatchPlan(params: {
+  standardId: string;
+  adminId: string;
+  validRows: ParsedQuestionRow[];
+  existingCategories: Array<{
+    id: string;
+    name: string;
+    code: string;
+    sortOrder: number;
+  }>;
+  existingClauses: Array<{
+    id: string;
+    code: string;
+    sortOrder: number;
+  }>;
+  unitByCode: ReadonlyMap<string, string>;
+  generateId: () => string;
+}): ExcelImportBatchPlan {
+  const {
+    standardId,
+    adminId,
+    validRows,
+    existingCategories,
+    existingClauses,
+    unitByCode,
+    generateId,
+  } = params;
+
+  const categoryByName = new Map(
+    existingCategories.map((c) => [c.name.trim().toLowerCase(), c.id])
+  );
+  const usedCategoryCodes = new Set(
+    existingCategories.map((c) => c.code.trim().toUpperCase())
+  );
+  let nextCategoryOrder =
+    existingCategories.reduce((max, c) => Math.max(max, c.sortOrder), 0) + 1;
+  let nextCategoryCodeNum = existingCategories.length + 1;
+
+  const clauseByCode = new Map(
+    existingClauses.map((c) => [c.code.trim().toUpperCase(), c.id])
+  );
+  let nextClauseOrder =
+    existingClauses.reduce((max, c) => Math.max(max, c.sortOrder), 0) + 1;
+
+  const unknownUnits = new Set<string>();
+  const newCategories: ExcelImportBatchPlan["newCategories"] = [];
+  const newClauses: ExcelImportBatchPlan["newClauses"] = [];
+  const newQuestions: ExcelImportBatchPlan["newQuestions"] = [];
+  const newOptions: ExcelImportBatchPlan["newOptions"] = [];
+  const newTargets: ExcelImportBatchPlan["newTargets"] = [];
+
+  for (let idx = 0; idx < validRows.length; idx += 1) {
+    const row = validRows[idx]!;
+    const catKey = row.categoryName.trim().toLowerCase();
+    let categoryId = categoryByName.get(catKey);
+    if (!categoryId) {
+      while (usedCategoryCodes.has(`CAT-${nextCategoryCodeNum}`)) {
+        nextCategoryCodeNum += 1;
+      }
+      const slugCode = `CAT-${nextCategoryCodeNum}`;
+      usedCategoryCodes.add(slugCode);
+      nextCategoryCodeNum += 1;
+
+      categoryId = generateId();
+      newCategories.push({
+        id: categoryId,
+        standardId,
+        code: slugCode,
+        name: row.categoryName.trim(),
+        sortOrder: nextCategoryOrder,
+        createdById: adminId,
+      });
+      categoryByName.set(catKey, categoryId);
+      nextCategoryOrder += 1;
+    }
+
+    const clauseKey = row.clauseCode.trim().toUpperCase();
+    let clauseId = clauseByCode.get(clauseKey);
+    if (!clauseId) {
+      clauseId = generateId();
+      newClauses.push({
+        id: clauseId,
+        standardId,
+        categoryId,
+        code: row.clauseCode.trim(),
+        title: row.clauseTitle.trim(),
+        sortOrder: nextClauseOrder,
+        createdById: adminId,
+      });
+      clauseByCode.set(clauseKey, clauseId);
+      nextClauseOrder += 1;
+    }
+
+    const targetResolution = resolveImportTargetUnits(row, unitByCode);
+    for (const code of targetResolution.unknownCodes) {
+      unknownUnits.add(code);
+    }
+
+    const questionId = generateId();
+    newQuestions.push({
+      id: questionId,
+      standardId,
+      categoryId,
+      clauseId,
+      text: row.questionText,
+      weight: row.weight,
+      evidenceGuidance: row.evidenceGuidance,
+      allowNa: row.allowNa,
+      allUnits: targetResolution.allUnits,
+      sortOrder: idx + 1,
+      createdById: adminId,
+    });
+
+    for (const opt of row.options) {
+      newOptions.push({
+        id: generateId(),
+        questionId,
+        label: opt.label,
+        score: opt.score,
+        sortOrder: opt.sortOrder,
+        createdById: adminId,
+      });
+    }
+
+    if (!targetResolution.allUnits && targetResolution.matchedUnitIds.length > 0) {
+      for (const orgUnitId of targetResolution.matchedUnitIds) {
+        newTargets.push({
+          id: generateId(),
+          questionId,
+          orgUnitId,
+        });
+      }
+    }
+  }
+
+  return {
+    newCategories,
+    newClauses,
+    newQuestions,
+    newOptions,
+    newTargets,
+    unknownDepartments: Array.from(unknownUnits),
+  };
+}

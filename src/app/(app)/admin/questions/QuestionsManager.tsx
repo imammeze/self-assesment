@@ -280,13 +280,21 @@ export function QuestionsManager({
     fd.append("file", importFile);
 
     startTransition(async () => {
-      const res = await previewExcelImportAction(fd);
-      if (!res.ok) {
+      try {
+        const res = await previewExcelImportAction(fd);
+        if (!res.ok) {
+          setPreview(null);
+          setMessage({ tone: "err", text: res.error });
+          return;
+        }
+        setPreview(res.data);
+      } catch {
         setPreview(null);
-        setMessage({ tone: "err", text: res.error });
-        return;
+        setMessage({
+          tone: "err",
+          text: "Gagal memproses pratinjau berkas Excel. Pastikan ukuran berkas tidak melebihi batas unggah server lalu coba lagi.",
+        });
       }
-      setPreview(res.data);
     });
   }
 
@@ -305,24 +313,31 @@ export function QuestionsManager({
     fd.append("standardId", importStandardId);
 
     startTransition(async () => {
-      const res = await commitExcelImportAction(fd);
-      if (!res.ok) {
-        setMessage({ tone: "err", text: res.error });
-        return;
+      try {
+        const res = await commitExcelImportAction(fd);
+        if (!res.ok) {
+          setMessage({ tone: "err", text: res.error });
+          return;
+        }
+        const targetStdLabel = selectedImportStandard?.code ?? "standar tujuan";
+        const unknownNote =
+          res.data.unknownDepartments.length > 0
+            ? ` Kode unit belum terdaftar di Organisasi (${res.data.unknownDepartments.join(", ")}) disimpan tanpa target unit agar tidak terbuka ke unit lain. Daftarkan unit di menu Organisasi lalu sunting target atau impor ulang.`
+            : "";
+        setMessage({
+          tone: "ok",
+          text: `Berhasil mengimpor ${res.data.importedCount} pertanyaan ke ${targetStdLabel} (${res.data.skippedIssueCount} baris tidak lengkap dilewati).${unknownNote}`,
+        });
+        setImportOpen(false);
+        setPreview(null);
+        setImportFile(null);
+        router.refresh();
+      } catch {
+        setMessage({
+          tone: "err",
+          text: "Terjadi gangguan saat menyimpan impor ke server. Silakan coba lagi.",
+        });
       }
-      const targetStdLabel = selectedImportStandard?.code ?? "standar tujuan";
-      const unknownNote =
-        res.data.unknownDepartments.length > 0
-          ? ` Kode unit belum terdaftar di Organisasi (${res.data.unknownDepartments.join(", ")}) disimpan tanpa target unit agar tidak terbuka ke unit lain. Daftarkan unit di menu Organisasi lalu sunting target atau impor ulang.`
-          : "";
-      setMessage({
-        tone: "ok",
-        text: `Berhasil mengimpor ${res.data.importedCount} pertanyaan ke ${targetStdLabel} (${res.data.skippedIssueCount} baris tidak lengkap dilewati).${unknownNote}`,
-      });
-      setImportOpen(false);
-      setPreview(null);
-      setImportFile(null);
-      router.refresh();
     });
   }
 
