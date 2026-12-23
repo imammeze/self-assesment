@@ -479,6 +479,57 @@ function extractVerticalOptions(
   return options;
 }
 
+function isSectionBannerRow(params: {
+  row: ExcelJS.Row;
+  rowNum: number;
+  questionCol: number;
+  columns: ColumnMap;
+  questionText: string;
+  categoryName: string;
+  rawClause: string;
+}): boolean {
+  const {
+    row,
+    rowNum,
+    questionCol,
+    columns,
+    questionText,
+    categoryName,
+    rawClause,
+  } = params;
+
+  const qCell = row.getCell(questionCol);
+  if (qCell.isMerged) {
+    const qMaster = qCell.master;
+    if (
+      qMaster.fullAddress.row === rowNum &&
+      qMaster.fullAddress.col !== questionCol
+    ) {
+      return true;
+    }
+    if (
+      (columns.clause &&
+        row.getCell(columns.clause).master.address === qMaster.address) ||
+      (columns.category &&
+        row.getCell(columns.category).master.address === qMaster.address)
+    ) {
+      return true;
+    }
+  }
+
+  // Tangani baris pemisah bab yang tidak di-merge tetapi teks judulnya diulang di kolom klausul, kategori, dan pertanyaan.
+  if (
+    rawClause &&
+    categoryName &&
+    rawClause === questionText &&
+    categoryName === questionText
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 function parseSingleWorksheet(params: {
   worksheet: ExcelJS.Worksheet;
   detected: { headerRowNumber: number; columns: ColumnMap };
@@ -506,14 +557,29 @@ function parseSingleWorksheet(params: {
       continue;
     }
 
-    totalQuestionRows += 1;
-
     const categoryName = columns.category
       ? cellToString(row.getCell(columns.category))
       : "";
     const rawClause = columns.clause
       ? cellToString(row.getCell(columns.clause))
       : "";
+
+    if (
+      isSectionBannerRow({
+        row,
+        rowNum,
+        questionCol,
+        columns,
+        questionText,
+        categoryName,
+        rawClause,
+      })
+    ) {
+      continue;
+    }
+
+    totalQuestionRows += 1;
+
     const clauseTitleExplicit = columns.clauseTitle
       ? cellToString(row.getCell(columns.clauseTitle))
       : "";

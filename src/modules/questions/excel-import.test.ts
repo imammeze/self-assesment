@@ -552,4 +552,63 @@ describe("parseQuestionWorkbook (PRD 6.3 & K3)", () => {
     ]);
     expect(plan.replacementOptions).toHaveLength(2);
   });
+
+  it("melewati baris pemisah bab yang di-merge secara horizontal across kolom agar tidak terbaca sebagai pertanyaan", async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("CCO");
+
+    ws.addRow([
+      "No",
+      "Klausul ISO 37001",
+      "Area",
+      "Judul Klausul",
+      "Pertanyaan Audit",
+      "Control Poin / Bukti Sampel",
+    ]);
+
+    // Baris 2: banner bab yang di-merge dari kolom A sampai F (seperti 4. CONTEXT OF THE ORGANIZATION)
+    ws.addRow(["4. CONTEXT OF THE ORGANIZATION"]);
+    ws.mergeCells("A2:F2");
+
+    // Baris 3: pertanyaan nyata
+    ws.addRow([
+      1,
+      "4.1",
+      "Context of the organization",
+      "Memahami organisasi",
+      "Isu internal dan eksternal apa yang memengaruhi risiko penyuapan?",
+      "Register isu/SWOT fungsi",
+    ]);
+
+    // Baris 4: banner bab tanpa merge yang menyalin teks yang sama ke kolom klausul, area, dan pertanyaan
+    ws.addRow([
+      null,
+      "5. LEADERSHIP",
+      "5. LEADERSHIP",
+      "5. LEADERSHIP",
+      "5. LEADERSHIP",
+      "5. LEADERSHIP",
+    ]);
+
+    // Baris 5: pertanyaan nyata kedua
+    ws.addRow([
+      2,
+      "5.1",
+      "Leadership",
+      "Kepemimpinan",
+      "Bagaimana komitmen pimpinan puncak?",
+      "Kebijakan anti penyuapan",
+    ]);
+
+    const buffer = new Uint8Array(await wb.xlsx.writeBuffer());
+    const preview = await parseQuestionWorkbook(buffer, {
+      knownUnitCodes: ["CCO"],
+    });
+
+    expect(preview.totalQuestionRows).toBe(2);
+    expect(preview.issues).toHaveLength(0);
+    expect(preview.validRows).toHaveLength(2);
+    expect(preview.validRows[0]?.clauseCode).toBe("4.1");
+    expect(preview.validRows[1]?.clauseCode).toBe("5.1");
+  });
 });
