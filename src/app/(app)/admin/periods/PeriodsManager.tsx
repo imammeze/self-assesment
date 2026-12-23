@@ -265,16 +265,23 @@ export function PeriodsManager({
   function handleOpenPeriod(p: PeriodRow) {
     setMessage(null);
     startTransition(async () => {
-      const res = await openPeriodAction({ periodId: p.id });
-      if (!res.ok) {
-        setMessage({ tone: "err", text: res.error });
-        return;
+      try {
+        const res = await openPeriodAction({ periodId: p.id });
+        if (!res.ok) {
+          setMessage({ tone: "err", text: res.error });
+          return;
+        }
+        setMessage({
+          tone: "ok",
+          text: `Periode '${p.name}' dibuka. Tersalin snapshot ${res.data.assessmentsCreated} assessment dan ${res.data.questionsSnapshotted} butir pertanyaan.`,
+        });
+        router.refresh();
+      } catch {
+        setMessage({
+          tone: "err",
+          text: "Terjadi gangguan saat membuka periode dan menyalin snapshot. Silakan coba lagi.",
+        });
       }
-      setMessage({
-        tone: "ok",
-        text: `Periode '${p.name}' dibuka. Tersalin snapshot ${res.data.assessmentsCreated} assessment dan ${res.data.questionsSnapshotted} butir pertanyaan.`,
-      });
-      router.refresh();
     });
   }
 

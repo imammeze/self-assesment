@@ -1,5 +1,7 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
 import { fail, ok, type ActionResult } from "@/lib/action-result";
@@ -13,6 +15,7 @@ import { deleteUnreferencedStorageKeys } from "@/modules/evidence";
 import { summarizePeriodDeletionImpact } from "./delete-guard";
 import { toDateStringUtc, validateAutoCloseEndDate } from "./lifecycle";
 import { loadAssessmentUsageCounts } from "./queries";
+import { buildPeriodSnapshotPlan } from "./snapshot";
 import { syncExpiredOpenPeriods } from "./sync";
 import {
   assessmentIdSchema,
@@ -79,6 +82,17 @@ export async function createPeriodAction(
 
   revalidatePath("/admin/periods");
   return ok({ id: created.id });
+}
+
+const SNAPSHOT_BATCH_SIZE = 500;
+
+async function insertInChunks<T>(
+  items: T[],
+  insertFn: (batch: T[]) => Promise<unknown>
+) {
+  for (let offset = 0; offset < items.length; offset += SNAPSHOT_BATCH_SIZE) {
+    await insertFn(items.slice(offset, offset + SNAPSHOT_BATCH_SIZE));
+  }
 }
 
 // PRD 6.2 & AGENTS.md 5.3: Membuka periode menyalin snapshot pertanyaan, bobot, dan opsi ke assessment_questions.
@@ -152,97 +166,79 @@ export async function openPeriodAction(
     );
   }
 
-  const summary = await db.$transaction(async (tx) => {
-    let assessmentsCreated = 0;
-    let questionsSnapshotted = 0;
-
-    for (const ps of period.standards) {
-      const stdQuestions = liveQuestions.filter(
-        (q) => q.standardId === ps.standardId
-      );
-
-      for (const unit of auditableUnits) {
-        const unitQuestions = stdQuestions.filter(
-          (q) =>
-            q.allUnits ||
-            q.targets.some((t) => t.orgUnitId === unit.id)
-        );
-
-        if (unitQuestions.length === 0) {
-          continue;
-        }
-
-        const assessment = await tx.assessment.create({
-          data: {
-            periodId: period.id,
-            standardId: ps.standardId,
-            orgUnitId: unit.id,
-            status: "DRAFT",
-            createdById: admin.id,
-          },
-        });
-        assessmentsCreated += 1;
-
-        for (let idx = 0; idx < unitQuestions.length; idx += 1) {
-          const q = unitQuestions[idx];
-          if (!q) continue;
-
-          await tx.assessmentQuestion.create({
-            data: {
-              assessmentId: assessment.id,
-              sourceQuestionId: q.id,
-              categoryCode: q.category.code,
-              categoryName: q.category.name,
-              categoryOrder: q.category.sortOrder,
-              clauseCode: q.clause.code,
-              clauseTitle: q.clause.title,
-              questionText: q.text,
-              evidenceGuidance: q.evidenceGuidance,
-              weight: q.weight,
-              allowNa: q.allowNa,
-              sortOrder: idx + 1,
-              options: {
-                create: q.options.map((opt) => ({
-                  label: opt.label,
-                  score: opt.score,
-                  sortOrder: opt.sortOrder,
-                })),
-              },
-            },
-          });
-          questionsSnapshotted += 1;
-        }
-      }
-    }
-
-    if (assessmentsCreated === 0) {
-      throw new Error("NO_MATCHING_DEPARTMENT_QUESTIONS");
-    }
-
-    await tx.period.update({
-      where: { id: period.id },
-      data: {
-        status: "OPEN",
-        openedAt: new Date(),
-      },
-    });
-
-    await recordAuditLog(tx, {
-      actorId: admin.id,
-      actorEmail: admin.email,
-      action: "PERIOD_OPENED",
-      entityType: "Period",
-      entityId: period.id,
-      summary: `Membuka periode '${period.name}' dengan snapshot ${assessmentsCreated} assessment dan ${questionsSnapshotted} butir pertanyaan`,
-      metadata: { assessmentsCreated, questionsSnapshotted },
-    });
-
-    return { assessmentsCreated, questionsSnapshotted };
+  const plan = buildPeriodSnapshotPlan({
+    periodId: period.id,
+    adminId: admin.id,
+    standardIds,
+    auditableUnitIds: auditableUnits.map((u) => u.id),
+    liveQuestions,
+    generateId: randomUUID,
   });
 
-  revalidatePath("/admin/periods");
-  revalidatePath("/dashboard");
-  return ok(summary);
+  if (plan.assessments.length === 0) {
+    return fail(
+      "Tidak ada pertanyaan aktif yang cocok dengan unit auditee aktif. Periksa target unit pada Bank Pertanyaan."
+    );
+  }
+
+  try {
+    const summary = await db.$transaction(
+      async (tx) => {
+        await insertInChunks(plan.assessments, (batch) =>
+          tx.assessment.createMany({ data: batch })
+        );
+        await insertInChunks(plan.questions, (batch) =>
+          tx.assessmentQuestion.createMany({ data: batch })
+        );
+        await insertInChunks(plan.options, (batch) =>
+          tx.assessmentQuestionOption.createMany({ data: batch })
+        );
+
+        const assessmentsCreated = plan.assessments.length;
+        const questionsSnapshotted = plan.questions.length;
+
+        await tx.period.update({
+          where: { id: period.id },
+          data: {
+            status: "OPEN",
+            openedAt: new Date(),
+          },
+        });
+
+        await recordAuditLog(tx, {
+          actorId: admin.id,
+          actorEmail: admin.email,
+          action: "PERIOD_OPENED",
+          entityType: "Period",
+          entityId: period.id,
+          summary: `Membuka periode '${period.name}' dengan snapshot ${assessmentsCreated} assessment dan ${questionsSnapshotted} butir pertanyaan`,
+          metadata: { assessmentsCreated, questionsSnapshotted },
+        });
+
+        return { assessmentsCreated, questionsSnapshotted };
+      },
+      // Beri ruang waktu lebih longgar untuk jaringan DB cloud selain batching createMany.
+      { maxWait: 10_000, timeout: 60_000 }
+    );
+
+    revalidatePath("/admin/periods");
+    revalidatePath("/dashboard");
+    return ok(summary);
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError) {
+      if (err.code === "P2028") {
+        return fail(
+          "Waktu penyimpanan snapshot periode habis sebelum selesai. Silakan coba lagi."
+        );
+      }
+      if (err.code === "P2002") {
+        return fail(
+          "Periode kemungkinan sudah dibuka pada permintaan lain. Muat ulang halaman untuk memeriksa status terbaru."
+        );
+      }
+    }
+    return fail("Gagal membuka periode dan menyalin snapshot. Silakan coba lagi.");
+  }
 }
 
 export async function updatePeriodAction(
