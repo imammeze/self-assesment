@@ -6,6 +6,7 @@ export {
   createPeriodAction,
   updatePeriodAction,
   openPeriodAction,
+  supplementPeriodSnapshotAction,
   closePeriodAction,
   reopenPeriodAction,
   assignAssessmentMetaAction,

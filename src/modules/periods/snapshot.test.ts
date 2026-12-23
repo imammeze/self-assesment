@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildPeriodSnapshotPlan, type SnapshotSourceQuestion } from "./snapshot";
+import {
+  buildPeriodSnapshotPlan,
+  makeAssessmentSnapshotKey,
+  type SnapshotSourceQuestion,
+} from "./snapshot";
 
 function makeQuestion(
   overrides: Partial<SnapshotSourceQuestion> & {
@@ -98,6 +102,71 @@ describe("buildPeriodSnapshotPlan", () => {
           id: "q-other",
           standardId: "std-1",
           targets: [{ orgUnitId: "unit-b" }],
+        }),
+      ],
+    });
+
+    expect(plan.assessments).toHaveLength(0);
+    expect(plan.questions).toHaveLength(0);
+    expect(plan.options).toHaveLength(0);
+  });
+
+  it("hanya membuat snapshot susulan bagi pasangan standar dan unit yang belum memiliki assessment", () => {
+    let seq = 0;
+    const existingKeys = new Set([
+      makeAssessmentSnapshotKey("std-9001", "unit-hcm"),
+      makeAssessmentSnapshotKey("std-9001", "unit-plo"),
+    ]);
+
+    const plan = buildPeriodSnapshotPlan({
+      periodId: "per-1",
+      adminId: "admin-1",
+      standardIds: ["std-9001", "std-37001"],
+      auditableUnitIds: ["unit-hcm", "unit-plo"],
+      existingAssessmentKeys: existingKeys,
+      generateId: () => `supp-${++seq}`,
+      liveQuestions: [
+        makeQuestion({
+          id: "q1",
+          standardId: "std-9001",
+          allUnits: true,
+        }),
+        makeQuestion({
+          id: "q2",
+          standardId: "std-37001",
+          targets: [{ orgUnitId: "unit-hcm" }],
+        }),
+      ],
+    });
+
+    expect(plan.assessments).toHaveLength(1);
+    expect(plan.assessments[0]).toMatchObject({
+      standardId: "std-37001",
+      orgUnitId: "unit-hcm",
+    });
+    expect(plan.questions).toHaveLength(1);
+    expect(plan.questions[0]?.sourceQuestionId).toBe("q2");
+    expect(plan.options).toHaveLength(2);
+  });
+
+  it("menghasilkan plan kosong saat semua pasangan standar dan unit yang cocok sudah memiliki assessment", () => {
+    let seq = 0;
+    const existingKeys = new Set([
+      makeAssessmentSnapshotKey("std-9001", "unit-hcm"),
+    ]);
+
+    const plan = buildPeriodSnapshotPlan({
+      periodId: "per-1",
+      adminId: "admin-1",
+      standardIds: ["std-9001"],
+      auditableUnitIds: ["unit-hcm"],
+      existingAssessmentKeys: existingKeys,
+      generateId: () => `supp-${++seq}`,
+      liveQuestions: [
+        makeQuestion({
+          id: "q1",
+          standardId: "std-9001",
+          allUnits: true,
         }),
       ],
     });

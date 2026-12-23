@@ -58,9 +58,16 @@ export interface PeriodSnapshotPlan {
   }>;
 }
 
+export function makeAssessmentSnapshotKey(
+  standardId: string,
+  orgUnitId: string
+): string {
+  return `${standardId}:${orgUnitId}`;
+}
+
 /**
  * Menyusun data snapshot assessment, pertanyaan, dan opsi dalam satu pass agar pembukaan
- * periode dapat dijalankan lewat createMany massal tanpa timeout transaksi Prisma.
+ * periode maupun snapshot susulan dapat dijalankan lewat createMany massal.
  */
 export function buildPeriodSnapshotPlan(params: {
   periodId: string;
@@ -68,6 +75,7 @@ export function buildPeriodSnapshotPlan(params: {
   standardIds: string[];
   auditableUnitIds: string[];
   liveQuestions: SnapshotSourceQuestion[];
+  existingAssessmentKeys?: ReadonlySet<string>;
   generateId: () => string;
 }): PeriodSnapshotPlan {
   const {
@@ -76,6 +84,7 @@ export function buildPeriodSnapshotPlan(params: {
     standardIds,
     auditableUnitIds,
     liveQuestions,
+    existingAssessmentKeys,
     generateId,
   } = params;
 
@@ -87,6 +96,14 @@ export function buildPeriodSnapshotPlan(params: {
     const stdQuestions = liveQuestions.filter((q) => q.standardId === standardId);
 
     for (const orgUnitId of auditableUnitIds) {
+      if (
+        existingAssessmentKeys?.has(
+          makeAssessmentSnapshotKey(standardId, orgUnitId)
+        )
+      ) {
+        continue;
+      }
+
       const unitQuestions = stdQuestions.filter(
         (q) => q.allUnits || q.targets.some((t) => t.orgUnitId === orgUnitId)
       );

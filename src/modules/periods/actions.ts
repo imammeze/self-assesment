@@ -15,7 +15,11 @@ import { deleteUnreferencedStorageKeys } from "@/modules/evidence";
 import { summarizePeriodDeletionImpact } from "./delete-guard";
 import { toDateStringUtc, validateAutoCloseEndDate } from "./lifecycle";
 import { loadAssessmentUsageCounts } from "./queries";
-import { buildPeriodSnapshotPlan } from "./snapshot";
+import {
+  buildPeriodSnapshotPlan,
+  makeAssessmentSnapshotKey,
+  type PeriodSnapshotPlan,
+} from "./snapshot";
 import { syncExpiredOpenPeriods } from "./sync";
 import {
   assessmentIdSchema,
@@ -95,6 +99,56 @@ async function insertInChunks<T>(
   }
 }
 
+async function loadSnapshotSources(standardIds: string[]) {
+  const [auditableUnits, liveQuestions] = await Promise.all([
+    db.orgUnit.findMany({
+      where: { isActive: true, isAuditable: true },
+      orderBy: [{ type: "asc" }, { code: "asc" }],
+      select: { id: true },
+    }),
+    db.question.findMany({
+      where: {
+        standardId: { in: standardIds },
+        status: "ACTIVE",
+        category: { status: "ACTIVE" },
+        clause: { status: "ACTIVE" },
+      },
+      orderBy: [
+        { category: { sortOrder: "asc" } },
+        { clause: { sortOrder: "asc" } },
+        { sortOrder: "asc" },
+        { createdAt: "asc" },
+      ],
+      include: {
+        category: { select: { code: true, name: true, sortOrder: true } },
+        clause: { select: { code: true, title: true, sortOrder: true } },
+        options: {
+          where: { status: "ACTIVE" },
+          orderBy: [{ sortOrder: "asc" }, { score: "asc" }],
+        },
+        targets: { select: { orgUnitId: true } },
+      },
+    }),
+  ]);
+
+  return { auditableUnits, liveQuestions };
+}
+
+async function insertSnapshotPlanChunks(
+  tx: Prisma.TransactionClient,
+  plan: PeriodSnapshotPlan
+) {
+  await insertInChunks(plan.assessments, (batch) =>
+    tx.assessment.createMany({ data: batch })
+  );
+  await insertInChunks(plan.questions, (batch) =>
+    tx.assessmentQuestion.createMany({ data: batch })
+  );
+  await insertInChunks(plan.options, (batch) =>
+    tx.assessmentQuestionOption.createMany({ data: batch })
+  );
+}
+
 // PRD 6.2 & AGENTS.md 5.3: Membuka periode menyalin snapshot pertanyaan, bobot, dan opsi ke assessment_questions.
 export async function openPeriodAction(
   input: unknown
@@ -125,40 +179,14 @@ export async function openPeriodAction(
     return fail(endDateError);
   }
 
-  const auditableUnits = await db.orgUnit.findMany({
-    where: { isActive: true, isAuditable: true },
-    orderBy: [{ type: "asc" }, { code: "asc" }],
-  });
+  const standardIds = period.standards.map((ps) => ps.standardId);
+  const { auditableUnits, liveQuestions } = await loadSnapshotSources(standardIds);
+
   if (auditableUnits.length === 0) {
     return fail(
       "Belum ada unit auditee aktif. Tambahkan struktur organisasi dan tandai Divisi atau Departemen sebagai unit auditee sebelum membuka periode."
     );
   }
-
-  const standardIds = period.standards.map((ps) => ps.standardId);
-  const liveQuestions = await db.question.findMany({
-    where: {
-      standardId: { in: standardIds },
-      status: "ACTIVE",
-      category: { status: "ACTIVE" },
-      clause: { status: "ACTIVE" },
-    },
-    orderBy: [
-      { category: { sortOrder: "asc" } },
-      { clause: { sortOrder: "asc" } },
-      { sortOrder: "asc" },
-      { createdAt: "asc" },
-    ],
-    include: {
-      category: { select: { code: true, name: true, sortOrder: true } },
-      clause: { select: { code: true, title: true, sortOrder: true } },
-      options: {
-        where: { status: "ACTIVE" },
-        orderBy: [{ sortOrder: "asc" }, { score: "asc" }],
-      },
-      targets: { select: { orgUnitId: true } },
-    },
-  });
 
   if (liveQuestions.length === 0) {
     return fail(
@@ -184,15 +212,7 @@ export async function openPeriodAction(
   try {
     const summary = await db.$transaction(
       async (tx) => {
-        await insertInChunks(plan.assessments, (batch) =>
-          tx.assessment.createMany({ data: batch })
-        );
-        await insertInChunks(plan.questions, (batch) =>
-          tx.assessmentQuestion.createMany({ data: batch })
-        );
-        await insertInChunks(plan.options, (batch) =>
-          tx.assessmentQuestionOption.createMany({ data: batch })
-        );
+        await insertSnapshotPlanChunks(tx, plan);
 
         const assessmentsCreated = plan.assessments.length;
         const questionsSnapshotted = plan.questions.length;
@@ -238,6 +258,111 @@ export async function openPeriodAction(
       }
     }
     return fail("Gagal membuka periode dan menyalin snapshot. Silakan coba lagi.");
+  }
+}
+
+export async function supplementPeriodSnapshotAction(
+  input: unknown
+): Promise<ActionResult<{ assessmentsCreated: number; questionsSnapshotted: number }>> {
+  const admin = await requireAdminSession();
+  if (!admin) return fail("Akses ditolak.");
+
+  const parsed = periodIdSchema.safeParse(input);
+  if (!parsed.success) return fail("ID periode tidak valid.");
+
+  await syncExpiredOpenPeriods(parsed.data.periodId);
+
+  const period = await db.period.findUnique({
+    where: { id: parsed.data.periodId },
+    include: {
+      standards: { select: { standardId: true } },
+      assessments: { select: { standardId: true, orgUnitId: true } },
+    },
+  });
+
+  if (!period) return fail("Periode tidak ditemukan.");
+  if (period.status !== "OPEN") {
+    return fail(
+      "Snapshot susulan hanya dapat dijalankan pada periode berstatus Dibuka."
+    );
+  }
+
+  const standardIds = period.standards.map((ps) => ps.standardId);
+  const { auditableUnits, liveQuestions } = await loadSnapshotSources(standardIds);
+
+  if (auditableUnits.length === 0) {
+    return fail(
+      "Belum ada unit auditee aktif. Pastikan Divisi atau Departemen ditandai sebagai unit auditee."
+    );
+  }
+
+  if (liveQuestions.length === 0) {
+    return fail(
+      "Belum ada pertanyaan aktif pada standar ISO periode ini. Tambahkan atau impor pertanyaan terlebih dahulu."
+    );
+  }
+
+  const existingKeys = new Set(
+    period.assessments.map((a) =>
+      makeAssessmentSnapshotKey(a.standardId, a.orgUnitId)
+    )
+  );
+
+  const plan = buildPeriodSnapshotPlan({
+    periodId: period.id,
+    adminId: admin.id,
+    standardIds,
+    auditableUnitIds: auditableUnits.map((u) => u.id),
+    liveQuestions,
+    existingAssessmentKeys: existingKeys,
+    generateId: randomUUID,
+  });
+
+  if (plan.assessments.length === 0) {
+    return ok({ assessmentsCreated: 0, questionsSnapshotted: 0 });
+  }
+
+  try {
+    const summary = await db.$transaction(
+      async (tx) => {
+        await insertSnapshotPlanChunks(tx, plan);
+
+        const assessmentsCreated = plan.assessments.length;
+        const questionsSnapshotted = plan.questions.length;
+
+        await recordAuditLog(tx, {
+          actorId: admin.id,
+          actorEmail: admin.email,
+          action: "PERIOD_SNAPSHOT_SUPPLEMENTED",
+          entityType: "Period",
+          entityId: period.id,
+          summary: `Menambahkan snapshot susulan pada periode '${period.name}': ${assessmentsCreated} assessment dan ${questionsSnapshotted} butir pertanyaan`,
+          metadata: { assessmentsCreated, questionsSnapshotted },
+        });
+
+        return { assessmentsCreated, questionsSnapshotted };
+      },
+      { maxWait: 10_000, timeout: 60_000 }
+    );
+
+    revalidatePath("/admin/periods");
+    revalidatePath("/dashboard");
+    revalidatePath("/review");
+    return ok(summary);
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError) {
+      if (err.code === "P2028") {
+        return fail(
+          "Waktu penyimpanan snapshot susulan habis sebelum selesai. Silakan coba lagi."
+        );
+      }
+      if (err.code === "P2002") {
+        return fail(
+          "Sebagian lembar assessment baru sudah dibuat pada permintaan lain. Muat ulang halaman untuk memeriksa status terbaru."
+        );
+      }
+    }
+    return fail("Gagal menjalankan snapshot susulan. Silakan coba lagi.");
   }
 }
 

@@ -24,6 +24,7 @@ import {
   deletePeriodAction,
   openPeriodAction,
   reopenPeriodAction,
+  supplementPeriodSnapshotAction,
   updatePeriodAction,
 } from "@/modules/periods/actions";
 import {
@@ -151,6 +152,9 @@ export function PeriodsManager({
   const [deleteAssessmentError, setDeleteAssessmentError] = useState<
     string | null
   >(null);
+  const [supplementingPeriod, setSupplementingPeriod] =
+    useState<PeriodRow | null>(null);
+  const [supplementError, setSupplementError] = useState<string | null>(null);
 
   function openAssignDialog(asm: AssessmentRow) {
     setEditingAsm(asm);
@@ -281,6 +285,41 @@ export function PeriodsManager({
           tone: "err",
           text: "Terjadi gangguan saat membuka periode dan menyalin snapshot. Silakan coba lagi.",
         });
+      }
+    });
+  }
+
+  function handleConfirmSupplementSnapshot() {
+    if (!supplementingPeriod) return;
+    const targetPeriod = supplementingPeriod;
+    setSupplementError(null);
+    setMessage(null);
+    startTransition(async () => {
+      try {
+        const res = await supplementPeriodSnapshotAction({
+          periodId: targetPeriod.id,
+        });
+        if (!res.ok) {
+          setSupplementError(res.error);
+          return;
+        }
+        setSupplementingPeriod(null);
+        if (res.data.assessmentsCreated === 0) {
+          setMessage({
+            tone: "ok",
+            text: `Semua standar ISO dan unit auditee yang memenuhi syarat pada periode '${targetPeriod.name}' sudah memiliki lembar assessment (0 snapshot baru ditambahkan).`,
+          });
+          return;
+        }
+        setMessage({
+          tone: "ok",
+          text: `Snapshot susulan periode '${targetPeriod.name}' selesai. Ditambahkan ${res.data.assessmentsCreated} assessment baru (${res.data.questionsSnapshotted} butir pertanyaan) tanpa mengubah assessment yang sudah berjalan.`,
+        });
+        router.refresh();
+      } catch {
+        setSupplementError(
+          "Terjadi gangguan saat menjalankan snapshot susulan. Silakan coba lagi."
+        );
       }
     });
   }
@@ -466,14 +505,27 @@ export function PeriodsManager({
                     </Button>
                   ) : null}
                   {period.status === "OPEN" ? (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={isPending}
-                      onClick={() => handleClosePeriod(period)}
-                    >
-                      Tutup periode
-                    </Button>
+                    <>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={isPending}
+                        onClick={() => {
+                          setSupplementError(null);
+                          setSupplementingPeriod(period);
+                        }}
+                      >
+                        Snapshot Susulan
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={isPending}
+                        onClick={() => handleClosePeriod(period)}
+                      >
+                        Tutup periode
+                      </Button>
+                    </>
                   ) : null}
                   {period.status === "CLOSED" ? (
                     <Button
@@ -1130,6 +1182,67 @@ export function PeriodsManager({
               </Button>
             </div>
           </form>
+        ) : null}
+      </Dialog>
+
+      <Dialog
+        open={Boolean(supplementingPeriod)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setSupplementingPeriod(null);
+            setSupplementError(null);
+          }
+        }}
+        title={
+          supplementingPeriod
+            ? `Snapshot Susulan: ${supplementingPeriod.name}`
+            : "Snapshot Susulan"
+        }
+        description="Membuatkan lembar assessment khusus bagi pasangan standar ISO dan unit auditee yang belum memiliki assessment di periode ini."
+        maxWidthClass="max-w-md"
+      >
+        {supplementingPeriod ? (
+          <div className="space-y-4">
+            <p className="text-[14px] text-ink">
+              Sistem akan memeriksa bank pertanyaan aktif untuk standar{" "}
+              <strong>
+                {supplementingPeriod.standards
+                  .map((s) => s.standard.code)
+                  .join(", ")}
+              </strong>{" "}
+              dan membuatkan lembar assessment baru hanya bagi standar/unit yang
+              belum terdaftar di periode ini.
+            </p>
+            <p className="rounded-control border border-line bg-paper px-3 py-2 text-[13px] text-ink-soft">
+              Seluruh assessment yang sudah berjalan beserta jawaban, evidence,
+              penugasan auditor, dan temuannya tidak akan diubah.
+            </p>
+
+            {supplementError ? (
+              <div
+                role="alert"
+                className="rounded-control border border-danger bg-status-major-bg/50 px-3 py-2 text-[13px] text-danger"
+              >
+                {supplementError}
+              </div>
+            ) : null}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                variant="secondary"
+                onClick={() => setSupplementingPeriod(null)}
+              >
+                Batal
+              </Button>
+              <Button
+                variant="primary"
+                disabled={isPending}
+                onClick={handleConfirmSupplementSnapshot}
+              >
+                {isPending ? "Menyalin..." : "Jalankan snapshot susulan"}
+              </Button>
+            </div>
+          </div>
         ) : null}
       </Dialog>
     </div>
