@@ -65,7 +65,15 @@ interface ColumnMap {
 }
 
 const HEADER_ALIASES = {
-  category: ["category", "kategori", "aspect", "aspek"],
+  category: [
+    "category",
+    "kategori",
+    "aspect",
+    "aspek",
+    "area",
+    "area proses",
+    "klasifikasi",
+  ],
   clause: ["clause", "klausul", "no klausul", "clause code", "kode klausul"],
   clauseTitle: [
     "clause title",
@@ -75,7 +83,29 @@ const HEADER_ALIASES = {
     "requirement",
     "persyaratan",
   ],
-  question: ["question", "pertanyaan", "audit question", "pertanyaan audit"],
+  question: [
+    "question",
+    "pertanyaan",
+    "audit question",
+    "pertanyaan audit",
+    "daftar pertanyaan",
+    "uraian pertanyaan",
+    "butir pertanyaan",
+    "item pertanyaan",
+    "kriteria audit",
+    "pertanyaan self assessment",
+    "soal",
+  ],
+  questionFallback: [
+    "pernyataan",
+    "checklist",
+    "uraian",
+    "deskripsi",
+    "indikator",
+    "self assessment",
+    "item",
+    "kriteria",
+  ],
   department: [
     "department",
     "departemen",
@@ -92,6 +122,11 @@ const HEADER_ALIASES = {
     "panduan evidence",
     "control point",
     "control point evidence",
+    "control poin",
+    "control poin bukti sampel",
+    "bukti sampel",
+    "panduan bukti",
+    "dokumen bukti",
     "evidence",
     "bukti",
   ],
@@ -100,11 +135,173 @@ const HEADER_ALIASES = {
   score: ["score", "skor", "nilai"],
 };
 
+const NON_QUESTION_SHEET_NAMES = new Set([
+  "SUMMARY",
+  "REKAP",
+  "DASHBOARD",
+  "DASHBOARD AUDIT",
+  "COVER",
+  "PETUNJUK",
+  "README",
+  "GUIDE",
+  "REFERENSI",
+  "DROPDOWN",
+  "LIST",
+  "INFO",
+]);
+
+const GENERIC_SHEET_NAMES = new Set([
+  "MASTER QUESTION",
+  "PERTANYAAN",
+  "TEMPLATE",
+  "SHEET1",
+  "DATA",
+  "SOAL",
+  "QUESTIONS",
+  "CHECKLIST",
+]);
+
+export interface ParseWorkbookOptions {
+  preferredSheetName?: string;
+  knownUnitCodes?: Iterable<string>;
+}
+
+function isPrimaryQuestionHeader(normalized: string): boolean {
+  return (
+    HEADER_ALIASES.question.includes(normalized) ||
+    normalized.includes("pertanyaan") ||
+    normalized.includes("question")
+  );
+}
+
+function isFallbackQuestionHeader(normalized: string): boolean {
+  return HEADER_ALIASES.questionFallback.includes(normalized);
+}
+
+function isClauseHeader(normalized: string): boolean {
+  if (HEADER_ALIASES.clauseTitle.includes(normalized)) return false;
+  if (HEADER_ALIASES.clause.includes(normalized)) return true;
+  return /^(?:no\s+)?(?:klausul|clause)(?:\s+.*)?$/.test(normalized);
+}
+
+function extractColumnsFromHeaders(
+  headers: Array<{ colNumber: number; normalized: string }>,
+  questionPredicate: (normalized: string) => boolean
+): ColumnMap | null {
+  const hasQuestion = headers.some((h) => questionPredicate(h.normalized));
+  if (!hasQuestion) return null;
+
+  const hasExplicitCategory = headers.some((h) =>
+    HEADER_ALIASES.category.includes(h.normalized)
+  );
+  const hasExplicitDepartment = headers.some((h) =>
+    HEADER_ALIASES.department.includes(h.normalized)
+  );
+  const hasChild = headers.some((h) => h.normalized === "child");
+  const hasColumn2 = headers.some((h) => h.normalized === "column2");
+
+  // Format MASTER QUESTION asli: Column2 = kode unit auditee, Clause = kategori, Child = klausul, Response/Score = opsi vertikal.
+  const isLegacyMasterFormat =
+    !hasExplicitCategory && !hasExplicitDepartment && hasChild && hasColumn2;
+
+  const map: ColumnMap = {
+    isLegacyMasterFormat,
+    options: [],
+  };
+
+  for (const { colNumber, normalized } of headers) {
+    if (!map.question && questionPredicate(normalized)) {
+      map.question = colNumber;
+      continue;
+    }
+
+    if (isLegacyMasterFormat) {
+      if (!map.department && normalized === "column2") {
+        map.department = colNumber;
+        continue;
+      }
+      if (!map.category && normalized === "clause") {
+        map.category = colNumber;
+        continue;
+      }
+      if (!map.clause && normalized === "child") {
+        map.clause = colNumber;
+        continue;
+      }
+    } else {
+      if (
+        !map.category &&
+        (HEADER_ALIASES.category.includes(normalized) ||
+          (normalized === "column2" && hasExplicitDepartment))
+      ) {
+        map.category = colNumber;
+        continue;
+      }
+      if (!map.clauseTitle && HEADER_ALIASES.clauseTitle.includes(normalized)) {
+        map.clauseTitle = colNumber;
+        continue;
+      }
+      if (!map.clause && isClauseHeader(normalized)) {
+        map.clause = colNumber;
+        continue;
+      }
+      if (!map.department && HEADER_ALIASES.department.includes(normalized)) {
+        map.department = colNumber;
+        continue;
+      }
+    }
+
+    if (!map.weight && HEADER_ALIASES.weight.includes(normalized)) {
+      map.weight = colNumber;
+      continue;
+    }
+    if (
+      !map.evidenceGuidance &&
+      HEADER_ALIASES.evidenceGuidance.includes(normalized)
+    ) {
+      map.evidenceGuidance = colNumber;
+      continue;
+    }
+    if (!map.allowNa && HEADER_ALIASES.allowNa.includes(normalized)) {
+      map.allowNa = colNumber;
+      continue;
+    }
+    if (!map.response && HEADER_ALIASES.response.includes(normalized)) {
+      map.response = colNumber;
+      continue;
+    }
+    if (!map.score && HEADER_ALIASES.score.includes(normalized)) {
+      map.score = colNumber;
+      continue;
+    }
+
+    const optionMatch = normalized.match(
+      /^(?:option|opsi|level|pilihan)\s*(\d+)(?:\s+(\d+))?$/
+    );
+    if (optionMatch) {
+      const levelNum = Number(optionMatch[1]);
+      const explicitScore = optionMatch[2] ? Number(optionMatch[2]) : null;
+      const score =
+        explicitScore !== null && Number.isFinite(explicitScore)
+          ? explicitScore
+          : (DEFAULT_OPTION_SCORES[levelNum - 1] ?? levelNum * 20);
+      map.options.push({ index: colNumber, score });
+    }
+  }
+
+  map.options.sort((a, b) => a.index - b.index);
+  return map;
+}
+
 function detectColumns(worksheet: ExcelJS.Worksheet): {
   headerRowNumber: number;
   columns: ColumnMap;
 } | null {
-  const maxScanRows = Math.min(20, worksheet.rowCount);
+  const maxScanRows = Math.min(30, worksheet.rowCount);
+  const scannedRows: Array<{
+    rowNum: number;
+    headers: Array<{ colNumber: number; normalized: string }>;
+  }> = [];
 
   for (let rowNum = 1; rowNum <= maxScanRows; rowNum += 1) {
     const row = worksheet.getRow(rowNum);
@@ -117,111 +314,32 @@ function detectColumns(worksheet: ExcelJS.Worksheet): {
       }
     });
 
-    const hasQuestion = headers.some((h) =>
-      HEADER_ALIASES.question.includes(h.normalized)
-    );
-    if (!hasQuestion) continue;
-
-    const hasExplicitCategory = headers.some((h) =>
-      HEADER_ALIASES.category.includes(h.normalized)
-    );
-    const hasExplicitDepartment = headers.some((h) =>
-      HEADER_ALIASES.department.includes(h.normalized)
-    );
-    const hasChild = headers.some((h) => h.normalized === "child");
-    const hasColumn2 = headers.some((h) => h.normalized === "column2");
-
-    // Format MASTER QUESTION asli: Column2 = kode unit auditee, Clause = kategori, Child = klausul, Response/Score = opsi vertikal.
-    const isLegacyMasterFormat =
-      !hasExplicitCategory && !hasExplicitDepartment && hasChild && hasColumn2;
-
-    const map: ColumnMap = {
-      isLegacyMasterFormat,
-      options: [],
-    };
-
-    for (const { colNumber, normalized } of headers) {
-      if (!map.question && HEADER_ALIASES.question.includes(normalized)) {
-        map.question = colNumber;
-        continue;
-      }
-
-      if (isLegacyMasterFormat) {
-        if (!map.department && normalized === "column2") {
-          map.department = colNumber;
-          continue;
-        }
-        if (!map.category && normalized === "clause") {
-          map.category = colNumber;
-          continue;
-        }
-        if (!map.clause && normalized === "child") {
-          map.clause = colNumber;
-          continue;
-        }
-      } else {
-        if (
-          !map.category &&
-          (HEADER_ALIASES.category.includes(normalized) ||
-            (normalized === "column2" && hasExplicitDepartment))
-        ) {
-          map.category = colNumber;
-          continue;
-        }
-        if (!map.clause && HEADER_ALIASES.clause.includes(normalized)) {
-          map.clause = colNumber;
-          continue;
-        }
-        if (!map.clauseTitle && HEADER_ALIASES.clauseTitle.includes(normalized)) {
-          map.clauseTitle = colNumber;
-          continue;
-        }
-        if (!map.department && HEADER_ALIASES.department.includes(normalized)) {
-          map.department = colNumber;
-          continue;
-        }
-      }
-
-      if (!map.weight && HEADER_ALIASES.weight.includes(normalized)) {
-        map.weight = colNumber;
-        continue;
-      }
-      if (
-        !map.evidenceGuidance &&
-        HEADER_ALIASES.evidenceGuidance.includes(normalized)
-      ) {
-        map.evidenceGuidance = colNumber;
-        continue;
-      }
-      if (!map.allowNa && HEADER_ALIASES.allowNa.includes(normalized)) {
-        map.allowNa = colNumber;
-        continue;
-      }
-      if (!map.response && HEADER_ALIASES.response.includes(normalized)) {
-        map.response = colNumber;
-        continue;
-      }
-      if (!map.score && HEADER_ALIASES.score.includes(normalized)) {
-        map.score = colNumber;
-        continue;
-      }
-
-      const optionMatch = normalized.match(
-        /^(?:option|opsi|level|pilihan)\s*(\d+)(?:\s+(\d+))?$/
-      );
-      if (optionMatch) {
-        const levelNum = Number(optionMatch[1]);
-        const explicitScore = optionMatch[2] ? Number(optionMatch[2]) : null;
-        const score =
-          explicitScore !== null && Number.isFinite(explicitScore)
-            ? explicitScore
-            : (DEFAULT_OPTION_SCORES[levelNum - 1] ?? levelNum * 20);
-        map.options.push({ index: colNumber, score });
-      }
+    if (headers.length > 0) {
+      scannedRows.push({ rowNum, headers });
     }
 
-    map.options.sort((a, b) => a.index - b.index);
-    return { headerRowNumber: rowNum, columns: map };
+    const primaryMap = extractColumnsFromHeaders(headers, isPrimaryQuestionHeader);
+    if (primaryMap) {
+      return { headerRowNumber: rowNum, columns: primaryMap };
+    }
+  }
+
+  // Cadangan: izinkan header kolom soal non-standar selama baris header memuat kolom klausul/kategori.
+  for (const { rowNum, headers } of scannedRows) {
+    const hasStructureCol = headers.some(
+      (h) =>
+        isClauseHeader(h.normalized) ||
+        HEADER_ALIASES.category.includes(h.normalized)
+    );
+    if (!hasStructureCol) continue;
+
+    const fallbackMap = extractColumnsFromHeaders(
+      headers,
+      isFallbackQuestionHeader
+    );
+    if (fallbackMap) {
+      return { headerRowNumber: rowNum, columns: fallbackMap };
+    }
   }
 
   return null;
@@ -361,36 +479,19 @@ function extractVerticalOptions(
   return options;
 }
 
-export async function parseQuestionWorkbook(
-  buffer: ArrayBuffer | Uint8Array,
-  preferredSheetName?: string
-): Promise<ExcelImportPreview> {
-  const workbook = new ExcelJS.Workbook();
-  const data =
-    buffer instanceof Uint8Array
-      ? Buffer.from(buffer)
-      : Buffer.from(new Uint8Array(buffer));
-  await workbook.xlsx.load(data as unknown as Parameters<ExcelJS.Xlsx["load"]>[0]);
-
-  const worksheet =
-    (preferredSheetName ? workbook.getWorksheet(preferredSheetName) : undefined) ??
-    workbook.worksheets.find(
-      (ws) => ws.name.trim().toUpperCase() === "MASTER QUESTION"
-    ) ??
-    workbook.worksheets[0];
-
-  if (!worksheet) {
-    throw new Error("Berkas Excel tidak memiliki lembar kerja.");
-  }
-
-  const detected = detectColumns(worksheet);
-  if (!detected || detected.columns.question === undefined) {
-    throw new Error(
-      `Header kolom 'Question' atau 'Pertanyaan' tidak ditemukan pada lembar '${worksheet.name}'.`
-    );
-  }
-
-  const questionCol = detected.columns.question;
+function parseSingleWorksheet(params: {
+  worksheet: ExcelJS.Worksheet;
+  detected: { headerRowNumber: number; columns: ColumnMap };
+  fallbackUnitCode: string | null;
+  includeSheetNameOnIssues: boolean;
+}): {
+  totalQuestionRows: number;
+  validRows: ParsedQuestionRow[];
+  issues: ExcelRowIssue[];
+} {
+  const { worksheet, detected, fallbackUnitCode, includeSheetNameOnIssues } =
+    params;
+  const questionCol = detected.columns.question!;
   const { headerRowNumber, columns } = detected;
   const validRows: ParsedQuestionRow[] = [];
   const issues: ExcelRowIssue[] = [];
@@ -430,7 +531,7 @@ export async function parseQuestionWorkbook(
       : false;
 
     const reasons: string[] = [];
-    if (columns.isLegacyMasterFormat && !departmentRaw) {
+    if (columns.isLegacyMasterFormat && !departmentRaw && !fallbackUnitCode) {
       reasons.push("Kode unit organisasi (Column2) kosong.");
     }
     if (!categoryName) {
@@ -492,6 +593,7 @@ export async function parseQuestionWorkbook(
 
     if (reasons.length > 0) {
       issues.push({
+        sheetName: includeSheetNameOnIssues ? worksheet.name : undefined,
         rowNumber: rowNum,
         questionPreview:
           questionText.length > 90
@@ -506,7 +608,11 @@ export async function parseQuestionWorkbook(
       ? splitClauseCodeAndTitle(rawClause)
       : { code: rawClause, title: clauseTitleExplicit || `Klausul ${rawClause}` };
 
-    const deptInfo = parseDepartments(departmentRaw, columns.isLegacyMasterFormat);
+    const deptInfo =
+      !departmentRaw && fallbackUnitCode
+        ? { departmentCodes: [fallbackUnitCode], allDepartments: false }
+        : parseDepartments(departmentRaw, columns.isLegacyMasterFormat);
+
     validRows.push({
       rowNumber: rowNum,
       categoryName,
@@ -522,11 +628,143 @@ export async function parseQuestionWorkbook(
     });
   }
 
+  return { totalQuestionRows, validRows, issues };
+}
+
+export async function parseQuestionWorkbook(
+  buffer: ArrayBuffer | Uint8Array,
+  options?: string | ParseWorkbookOptions
+): Promise<ExcelImportPreview> {
+  const opts: ParseWorkbookOptions =
+    typeof options === "string" ? { preferredSheetName: options } : (options ?? {});
+  const knownUnitSet = new Set(
+    Array.from(opts.knownUnitCodes ?? [])
+      .map((code) => code.trim().toUpperCase())
+      .filter(Boolean)
+  );
+
+  const workbook = new ExcelJS.Workbook();
+  const data =
+    buffer instanceof Uint8Array
+      ? Buffer.from(buffer)
+      : Buffer.from(new Uint8Array(buffer));
+  await workbook.xlsx.load(data as unknown as Parameters<ExcelJS.Xlsx["load"]>[0]);
+
+  if (workbook.worksheets.length === 0) {
+    throw new Error("Berkas Excel tidak memiliki lembar kerja.");
+  }
+
+  if (opts.preferredSheetName) {
+    const preferred = workbook.getWorksheet(opts.preferredSheetName);
+    if (!preferred) {
+      throw new Error(
+        `Lembar kerja '${opts.preferredSheetName}' tidak ditemukan.`
+      );
+    }
+    const detected = detectColumns(preferred);
+    if (!detected || detected.columns.question === undefined) {
+      throw new Error(
+        `Header kolom pertanyaan tidak ditemukan pada lembar '${preferred.name}'.`
+      );
+    }
+    const code = preferred.name.trim().toUpperCase();
+    const fallbackUnitCode =
+      knownUnitSet.has(code) || !GENERIC_SHEET_NAMES.has(code) ? code : null;
+    const result = parseSingleWorksheet({
+      worksheet: preferred,
+      detected,
+      fallbackUnitCode,
+      includeSheetNameOnIssues: false,
+    });
+    return {
+      sheetName: preferred.name,
+      ...result,
+    };
+  }
+
+  const masterSheet = workbook.worksheets.find(
+    (ws) => ws.name.trim().toUpperCase() === "MASTER QUESTION"
+  );
+  if (masterSheet) {
+    const detected = detectColumns(masterSheet);
+    if (!detected || detected.columns.question === undefined) {
+      throw new Error(
+        `Header kolom 'Question' atau 'Pertanyaan' tidak ditemukan pada lembar '${masterSheet.name}'.`
+      );
+    }
+    const result = parseSingleWorksheet({
+      worksheet: masterSheet,
+      detected,
+      fallbackUnitCode: null,
+      includeSheetNameOnIssues: false,
+    });
+    return {
+      sheetName: masterSheet.name,
+      ...result,
+    };
+  }
+
+  const detectedSheets: Array<{
+    worksheet: ExcelJS.Worksheet;
+    detected: { headerRowNumber: number; columns: ColumnMap };
+  }> = [];
+
+  for (const ws of workbook.worksheets) {
+    const upperName = ws.name.trim().toUpperCase();
+    if (
+      workbook.worksheets.length > 1 &&
+      NON_QUESTION_SHEET_NAMES.has(upperName)
+    ) {
+      continue;
+    }
+    const detected = detectColumns(ws);
+    if (detected && detected.columns.question !== undefined) {
+      detectedSheets.push({ worksheet: ws, detected });
+    }
+  }
+
+  if (detectedSheets.length === 0) {
+    const firstSheetName = workbook.worksheets[0]?.name ?? "Sheet1";
+    throw new Error(
+      `Header kolom pertanyaan maupun daftar soal berbasis unit auditee tidak ditemukan pada berkas (lembar pertama: '${firstSheetName}').`
+    );
+  }
+
+  const isMultiSheet = detectedSheets.length > 1;
+  const allValidRows: ParsedQuestionRow[] = [];
+  const allIssues: ExcelRowIssue[] = [];
+  let totalQuestionRows = 0;
+
+  for (const { worksheet, detected } of detectedSheets) {
+    const upperName = worksheet.name.trim().toUpperCase();
+    const shouldInferUnitFromSheetName =
+      knownUnitSet.has(upperName) ||
+      (isMultiSheet && !NON_QUESTION_SHEET_NAMES.has(upperName)) ||
+      !GENERIC_SHEET_NAMES.has(upperName);
+
+    const parsed = parseSingleWorksheet({
+      worksheet,
+      detected,
+      fallbackUnitCode: shouldInferUnitFromSheetName ? upperName : null,
+      includeSheetNameOnIssues: isMultiSheet,
+    });
+
+    totalQuestionRows += parsed.totalQuestionRows;
+    allValidRows.push(...parsed.validRows);
+    allIssues.push(...parsed.issues);
+  }
+
+  const sheetSummaryName = isMultiSheet
+    ? `${detectedSheets.length} lembar (${detectedSheets
+        .map((s) => s.worksheet.name.trim())
+        .join(", ")})`
+    : detectedSheets[0]!.worksheet.name;
+
   return {
-    sheetName: worksheet.name,
+    sheetName: sheetSummaryName,
     totalQuestionRows,
-    validRows,
-    issues,
+    validRows: allValidRows,
+    issues: allIssues,
   };
 }
 

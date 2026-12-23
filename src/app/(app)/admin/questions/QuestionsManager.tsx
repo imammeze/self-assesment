@@ -1140,8 +1140,14 @@ export function QuestionsManager({
                   </p>
                   <ul className="max-h-44 overflow-y-auto space-y-1 text-[13px] text-ink">
                     {preview.issues.map((issue) => (
-                      <li key={issue.rowNumber} className="tabular-nums">
-                        <strong>Baris {issue.rowNumber}:</strong>{" "}
+                      <li
+                        key={`${issue.sheetName ?? "sheet"}-${issue.rowNumber}`}
+                        className="tabular-nums"
+                      >
+                        <strong>
+                          {issue.sheetName ? `[${issue.sheetName}] ` : ""}
+                          Baris {issue.rowNumber}:
+                        </strong>{" "}
                         {issue.reasons.join(" ")} ({issue.questionPreview})
                       </li>
                     ))}

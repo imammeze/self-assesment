@@ -29,6 +29,7 @@ export interface ParsedQuestionRow {
 }
 
 export interface ExcelRowIssue {
+  sheetName?: string;
   rowNumber: number;
   questionPreview: string;
   reasons: string[];

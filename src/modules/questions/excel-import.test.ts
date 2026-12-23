@@ -296,4 +296,107 @@ describe("parseQuestionWorkbook (PRD 6.3 & K3)", () => {
     expect(plan.newTargets).toHaveLength(2);
     expect(plan.unknownDepartments).toEqual(["UNKNOWN"]);
   });
+
+  it("membaca multi-sheet berbasis kode unit auditee dengan header Area, Klausul ISO, Pertanyaan Audit, dan Control Poin", async () => {
+    const wb = new ExcelJS.Workbook();
+
+    const summaryWs = wb.addWorksheet("Summary");
+    summaryWs.addRow(["Ringkasan Audit Internal"]);
+    summaryWs.addRow(["Total Unit", 2]);
+
+    const pcuWs = wb.addWorksheet("PCU");
+    pcuWs.addRow(["CHECKLIST AUDIT INTERNAL ISO 45001 - PEOPLE AND CULTURE (PCU)"]);
+    pcuWs.addRow(["Tanggal audit", ""]);
+    pcuWs.addRow([
+      "No",
+      "Klausul ISO 45001",
+      "Area",
+      "Judul Klausul",
+      "Pertanyaan Audit",
+      "Kondisi yang Diharapkan",
+      "Control Poin / Bukti Sampel",
+    ]);
+    // Baris pemisah seksi tanpa pertanyaan harus dilewati otomatis.
+    pcuWs.addRow(["4. CONTEXT OF THE ORGANIZATION"]);
+    pcuWs.addRow([
+      1,
+      "4.1",
+      "Context of the organization",
+      "Konteks organisasi",
+      "Isu internal dan eksternal apa yang memengaruhi K3 pada fungsi PCU?",
+      "Daftar isu spesifik fungsi",
+      "Register isu/SWOT K3, MoM",
+    ]);
+
+    const farWs = wb.addWorksheet("FAR");
+    farWs.addRow([
+      "No",
+      "Klausul ISO 45001",
+      "Area",
+      "Judul Klausul",
+      "Pertanyaan Audit",
+      "Control Poin / Bukti Sampel",
+    ]);
+    farWs.addRow([
+      1,
+      "5.1",
+      "Leadership",
+      "Kepemimpinan dan komitmen",
+      "Bagaimana peran pimpinan FAR dalam mendukung K3?",
+      "Notulen tinjauan manajemen",
+    ]);
+
+    const buffer = new Uint8Array(await wb.xlsx.writeBuffer());
+    const preview = await parseQuestionWorkbook(buffer, {
+      knownUnitCodes: ["PCU", "FAR"],
+    });
+
+    expect(preview.sheetName).toBe("2 lembar (PCU, FAR)");
+    expect(preview.totalQuestionRows).toBe(2);
+    expect(preview.issues).toHaveLength(0);
+    expect(preview.validRows).toHaveLength(2);
+
+    expect(preview.validRows[0]).toMatchObject({
+      categoryName: "Context of the organization",
+      clauseCode: "4.1",
+      clauseTitle: "Konteks organisasi",
+      departmentCodes: ["PCU"],
+      allDepartments: false,
+      evidenceGuidance: "Register isu/SWOT K3, MoM",
+    });
+    expect(preview.validRows[1]).toMatchObject({
+      categoryName: "Leadership",
+      clauseCode: "5.1",
+      clauseTitle: "Kepemimpinan dan komitmen",
+      departmentCodes: ["FAR"],
+      allDepartments: false,
+      evidenceGuidance: "Notulen tinjauan manajemen",
+    });
+  });
+
+  it("tetap dapat membaca sheet unit auditee walau header pertanyaan memakai istilah non-standar (Checklist / Pernyataan)", async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("TOP");
+    ws.addRow(["No", "Klausul", "Area", "Judul Klausul", "Checklist"]);
+    ws.addRow([
+      1,
+      "4.1",
+      "Context of the organization",
+      "Konteks",
+      "Apakah organisasi telah menetapkan isu strategis?",
+    ]);
+
+    const buffer = new Uint8Array(await wb.xlsx.writeBuffer());
+    const preview = await parseQuestionWorkbook(buffer, {
+      knownUnitCodes: ["TOP"],
+    });
+
+    expect(preview.totalQuestionRows).toBe(1);
+    expect(preview.validRows[0]).toMatchObject({
+      departmentCodes: ["TOP"],
+      allDepartments: false,
+      clauseCode: "4.1",
+      questionText: "Apakah organisasi telah menetapkan isu strategis?",
+    });
+  });
 });

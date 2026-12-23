@@ -453,8 +453,16 @@ export async function previewExcelImportAction(
   }
 
   try {
-    const buffer = await file.arrayBuffer();
-    const preview = await parseQuestionWorkbook(buffer);
+    const [buffer, auditableUnits] = await Promise.all([
+      file.arrayBuffer(),
+      db.orgUnit.findMany({
+        where: { isAuditable: true },
+        select: { code: true },
+      }),
+    ]);
+    const preview = await parseQuestionWorkbook(buffer, {
+      knownUnitCodes: auditableUnits.map((u) => u.code),
+    });
     return ok(preview);
   } catch (err) {
     return fail(
@@ -501,17 +509,6 @@ export async function commitExcelImportAction(
     return fail("Standar ISO tujuan tidak ditemukan.");
   }
 
-  let preview: ExcelImportPreview;
-  try {
-    preview = await parseQuestionWorkbook(await file.arrayBuffer());
-  } catch (err) {
-    return fail(err instanceof Error ? err.message : "Berkas Excel gagal dibaca.");
-  }
-
-  if (preview.validRows.length === 0) {
-    return fail("Tidak ada baris pertanyaan valid yang dapat diimpor.");
-  }
-
   const allUnits = await db.orgUnit.findMany({
     where: { isAuditable: true },
     select: { id: true, code: true },
@@ -519,6 +516,19 @@ export async function commitExcelImportAction(
   const unitByCode = new Map(
     allUnits.map((u) => [u.code.toUpperCase(), u.id])
   );
+
+  let preview: ExcelImportPreview;
+  try {
+    preview = await parseQuestionWorkbook(await file.arrayBuffer(), {
+      knownUnitCodes: allUnits.map((u) => u.code),
+    });
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : "Berkas Excel gagal dibaca.");
+  }
+
+  if (preview.validRows.length === 0) {
+    return fail("Tidak ada baris pertanyaan valid yang dapat diimpor.");
+  }
 
   try {
     const result = await db.$transaction(
