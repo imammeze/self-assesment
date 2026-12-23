@@ -768,6 +768,23 @@ export async function parseQuestionWorkbook(
   };
 }
 
+export interface ExistingQuestionSnapshot {
+  id: string;
+  categoryId: string;
+  clauseId: string;
+  text: string;
+  weight: number;
+  evidenceGuidance: string | null;
+  allowNa: boolean;
+  allUnits: boolean;
+  targetOrgUnitIds: string[];
+  options: Array<{
+    label: string;
+    score: number;
+    sortOrder: number;
+  }>;
+}
+
 export interface ExcelImportBatchPlan {
   newCategories: Array<{
     id: string;
@@ -786,6 +803,10 @@ export interface ExcelImportBatchPlan {
     sortOrder: number;
     createdById: string;
   }>;
+  clauseUpdates: Array<{
+    id: string;
+    title: string;
+  }>;
   newQuestions: Array<{
     id: string;
     standardId: string;
@@ -799,7 +820,24 @@ export interface ExcelImportBatchPlan {
     sortOrder: number;
     createdById: string;
   }>;
+  updatedQuestions: Array<{
+    id: string;
+    categoryId: string;
+    text: string;
+    weight: number;
+    evidenceGuidance: string | null;
+    allowNa: boolean;
+    optionsChanged: boolean;
+  }>;
   newOptions: Array<{
+    id: string;
+    questionId: string;
+    label: string;
+    score: number;
+    sortOrder: number;
+    createdById: string;
+  }>;
+  replacementOptions: Array<{
     id: string;
     questionId: string;
     label: string;
@@ -812,12 +850,48 @@ export interface ExcelImportBatchPlan {
     questionId: string;
     orgUnitId: string;
   }>;
+  skippedDuplicateCount: number;
   unknownDepartments: string[];
 }
 
+function normalizeQuestionTextForMatch(text: string): string {
+  return text.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function buildQuestionDedupeKey(
+  clauseId: string,
+  text: string,
+  allUnits: boolean,
+  unitIds: readonly string[]
+): string {
+  const scope = allUnits
+    ? "ALL"
+    : `UNITS:${Array.from(new Set(unitIds)).sort().join(",")}`;
+  return `${clauseId}::${normalizeQuestionTextForMatch(text)}::${scope}`;
+}
+
+function areOptionsEqual(
+  existing: Array<{ label: string; score: number; sortOrder: number }>,
+  incoming: ParsedOptionDraft[]
+): boolean {
+  if (existing.length !== incoming.length) return false;
+  const sortedExisting = [...existing].sort((a, b) => a.sortOrder - b.sortOrder);
+  const sortedIncoming = [...incoming].sort((a, b) => a.sortOrder - b.sortOrder);
+  return sortedExisting.every((opt, index) => {
+    const next = sortedIncoming[index];
+    return (
+      next !== undefined &&
+      opt.label.trim() === next.label.trim() &&
+      opt.score === next.score &&
+      opt.sortOrder === next.sortOrder
+    );
+  });
+}
+
 /**
- * Menyusun rencana sisip massal dari baris Excel valid agar impor berjalan dengan
- * beberapa kueri batch dan tidak melebihi batas waktu transaksi interaktif Prisma.
+ * Menyusun rencana sisip dan pembaruan massal dari baris Excel valid:
+ * kategori & klausul sudah ada dipakai ulang (judul klausul diperbarui bila berbeda),
+ * soal identik dilewati, dan soal yang berbeda diperbarui.
  */
 export function buildExcelImportBatchPlan(params: {
   standardId: string;
@@ -832,8 +906,10 @@ export function buildExcelImportBatchPlan(params: {
   existingClauses: Array<{
     id: string;
     code: string;
+    title?: string;
     sortOrder: number;
   }>;
+  existingQuestions?: ExistingQuestionSnapshot[];
   unitByCode: ReadonlyMap<string, string>;
   generateId: () => string;
 }): ExcelImportBatchPlan {
@@ -843,6 +919,7 @@ export function buildExcelImportBatchPlan(params: {
     validRows,
     existingCategories,
     existingClauses,
+    existingQuestions = [],
     unitByCode,
     generateId,
   } = params;
@@ -857,8 +934,16 @@ export function buildExcelImportBatchPlan(params: {
     existingCategories.reduce((max, c) => Math.max(max, c.sortOrder), 0) + 1;
   let nextCategoryCodeNum = existingCategories.length + 1;
 
-  const clauseByCode = new Map(
-    existingClauses.map((c) => [c.code.trim().toUpperCase(), c.id])
+  type ClauseState = {
+    id: string;
+    title?: string;
+    newRef?: ExcelImportBatchPlan["newClauses"][number];
+  };
+  const clauseStateByCode = new Map<string, ClauseState>(
+    existingClauses.map((c) => [
+      c.code.trim().toUpperCase(),
+      { id: c.id, title: c.title },
+    ])
   );
   let nextClauseOrder =
     existingClauses.reduce((max, c) => Math.max(max, c.sortOrder), 0) + 1;
@@ -866,9 +951,53 @@ export function buildExcelImportBatchPlan(params: {
   const unknownUnits = new Set<string>();
   const newCategories: ExcelImportBatchPlan["newCategories"] = [];
   const newClauses: ExcelImportBatchPlan["newClauses"] = [];
+  const clauseUpdatesMap = new Map<string, { id: string; title: string }>();
   const newQuestions: ExcelImportBatchPlan["newQuestions"] = [];
-  const newOptions: ExcelImportBatchPlan["newOptions"] = [];
+  const newOptionsByQuestionId = new Map<
+    string,
+    ExcelImportBatchPlan["newOptions"]
+  >();
   const newTargets: ExcelImportBatchPlan["newTargets"] = [];
+  const updatedQuestionsMap = new Map<
+    string,
+    ExcelImportBatchPlan["updatedQuestions"][number]
+  >();
+  const replacementOptionsByQuestionId = new Map<
+    string,
+    ExcelImportBatchPlan["replacementOptions"]
+  >();
+
+  type TrackedQuestion =
+    | {
+        kind: "existing";
+        snapshot: ExistingQuestionSnapshot;
+      }
+    | {
+        kind: "new";
+        questionRef: ExcelImportBatchPlan["newQuestions"][number];
+        options: ParsedOptionDraft[];
+      };
+
+  const trackedByKey = new Map<string, TrackedQuestion>();
+  for (const existingQ of existingQuestions) {
+    const key = buildQuestionDedupeKey(
+      existingQ.clauseId,
+      existingQ.text,
+      existingQ.allUnits,
+      existingQ.targetOrgUnitIds
+    );
+    if (!trackedByKey.has(key)) {
+      trackedByKey.set(key, {
+        kind: "existing",
+        snapshot: {
+          ...existingQ,
+          options: existingQ.options.map((opt) => ({ ...opt })),
+        },
+      });
+    }
+  }
+
+  let skippedDuplicateCount = 0;
 
   for (let idx = 0; idx < validRows.length; idx += 1) {
     const row = validRows[idx]!;
@@ -896,70 +1025,217 @@ export function buildExcelImportBatchPlan(params: {
     }
 
     const clauseKey = row.clauseCode.trim().toUpperCase();
-    let clauseId = clauseByCode.get(clauseKey);
-    if (!clauseId) {
-      clauseId = generateId();
-      newClauses.push({
+    const incomingClauseTitle = row.clauseTitle.trim();
+    const placeholderClauseTitle = `Klausul ${row.clauseCode.trim()}`;
+    let clauseState = clauseStateByCode.get(clauseKey);
+    if (!clauseState) {
+      const clauseId = generateId();
+      const createdClause = {
         id: clauseId,
         standardId,
         categoryId,
         code: row.clauseCode.trim(),
-        title: row.clauseTitle.trim(),
+        title: incomingClauseTitle,
         sortOrder: nextClauseOrder,
         createdById: adminId,
-      });
-      clauseByCode.set(clauseKey, clauseId);
+      };
+      newClauses.push(createdClause);
+      clauseState = {
+        id: clauseId,
+        title: incomingClauseTitle,
+        newRef: createdClause,
+      };
+      clauseStateByCode.set(clauseKey, clauseState);
       nextClauseOrder += 1;
+    } else if (
+      incomingClauseTitle &&
+      incomingClauseTitle !== placeholderClauseTitle &&
+      clauseState.title !== undefined &&
+      incomingClauseTitle !== clauseState.title.trim()
+    ) {
+      clauseState.title = incomingClauseTitle;
+      if (clauseState.newRef) {
+        clauseState.newRef.title = incomingClauseTitle;
+      } else {
+        clauseUpdatesMap.set(clauseState.id, {
+          id: clauseState.id,
+          title: incomingClauseTitle,
+        });
+      }
     }
+    const clauseId = clauseState.id;
 
     const targetResolution = resolveImportTargetUnits(row, unitByCode);
     for (const code of targetResolution.unknownCodes) {
       unknownUnits.add(code);
     }
 
-    const questionId = generateId();
-    newQuestions.push({
-      id: questionId,
-      standardId,
-      categoryId,
+    const dedupeKey = buildQuestionDedupeKey(
       clauseId,
-      text: row.questionText,
-      weight: row.weight,
-      evidenceGuidance: row.evidenceGuidance,
-      allowNa: row.allowNa,
-      allUnits: targetResolution.allUnits,
-      sortOrder: idx + 1,
-      createdById: adminId,
-    });
+      row.questionText,
+      targetResolution.allUnits,
+      targetResolution.matchedUnitIds
+    );
+    const existingEntry = trackedByKey.get(dedupeKey);
 
-    for (const opt of row.options) {
-      newOptions.push({
-        id: generateId(),
-        questionId,
-        label: opt.label,
-        score: opt.score,
-        sortOrder: opt.sortOrder,
+    if (!existingEntry) {
+      const questionId = generateId();
+      const questionDraft = {
+        id: questionId,
+        standardId,
+        categoryId,
+        clauseId,
+        text: row.questionText,
+        weight: row.weight,
+        evidenceGuidance: row.evidenceGuidance,
+        allowNa: row.allowNa,
+        allUnits: targetResolution.allUnits,
+        sortOrder: newQuestions.length + 1,
         createdById: adminId,
-      });
-    }
-
-    if (!targetResolution.allUnits && targetResolution.matchedUnitIds.length > 0) {
-      for (const orgUnitId of targetResolution.matchedUnitIds) {
-        newTargets.push({
+      };
+      newQuestions.push(questionDraft);
+      newOptionsByQuestionId.set(
+        questionId,
+        row.options.map((opt) => ({
           id: generateId(),
           questionId,
-          orgUnitId,
-        });
+          label: opt.label,
+          score: opt.score,
+          sortOrder: opt.sortOrder,
+          createdById: adminId,
+        }))
+      );
+
+      if (!targetResolution.allUnits && targetResolution.matchedUnitIds.length > 0) {
+        for (const orgUnitId of targetResolution.matchedUnitIds) {
+          newTargets.push({
+            id: generateId(),
+            questionId,
+            orgUnitId,
+          });
+        }
       }
+
+      trackedByKey.set(dedupeKey, {
+        kind: "new",
+        questionRef: questionDraft,
+        options: row.options.map((opt) => ({ ...opt })),
+      });
+      continue;
+    }
+
+    if (existingEntry.kind === "existing") {
+      const snap = existingEntry.snapshot;
+      const sameCategory = snap.categoryId === categoryId;
+      const sameText = snap.text.trim() === row.questionText.trim();
+      const sameWeight = snap.weight === row.weight;
+      const sameGuidance =
+        (snap.evidenceGuidance ?? null) === (row.evidenceGuidance ?? null);
+      const sameAllowNa = snap.allowNa === row.allowNa;
+      const sameOptions = areOptionsEqual(snap.options, row.options);
+
+      if (
+        sameCategory &&
+        sameText &&
+        sameWeight &&
+        sameGuidance &&
+        sameAllowNa &&
+        sameOptions
+      ) {
+        skippedDuplicateCount += 1;
+        continue;
+      }
+
+      snap.categoryId = categoryId;
+      snap.text = row.questionText;
+      snap.weight = row.weight;
+      snap.evidenceGuidance = row.evidenceGuidance;
+      snap.allowNa = row.allowNa;
+      if (!sameOptions) {
+        snap.options = row.options.map((opt) => ({ ...opt }));
+        replacementOptionsByQuestionId.set(
+          snap.id,
+          row.options.map((opt) => ({
+            id: generateId(),
+            questionId: snap.id,
+            label: opt.label,
+            score: opt.score,
+            sortOrder: opt.sortOrder,
+            createdById: adminId,
+          }))
+        );
+      }
+
+      const prevUpdate = updatedQuestionsMap.get(snap.id);
+      updatedQuestionsMap.set(snap.id, {
+        id: snap.id,
+        categoryId,
+        text: row.questionText,
+        weight: row.weight,
+        evidenceGuidance: row.evidenceGuidance,
+        allowNa: row.allowNa,
+        optionsChanged: Boolean(prevUpdate?.optionsChanged) || !sameOptions,
+      });
+      continue;
+    }
+
+    const qRef = existingEntry.questionRef;
+    const sameNewCategory = qRef.categoryId === categoryId;
+    const sameNewText = qRef.text.trim() === row.questionText.trim();
+    const sameNewWeight = qRef.weight === row.weight;
+    const sameNewGuidance =
+      (qRef.evidenceGuidance ?? null) === (row.evidenceGuidance ?? null);
+    const sameNewAllowNa = qRef.allowNa === row.allowNa;
+    const sameNewOptions = areOptionsEqual(existingEntry.options, row.options);
+
+    if (
+      sameNewCategory &&
+      sameNewText &&
+      sameNewWeight &&
+      sameNewGuidance &&
+      sameNewAllowNa &&
+      sameNewOptions
+    ) {
+      skippedDuplicateCount += 1;
+      continue;
+    }
+
+    qRef.categoryId = categoryId;
+    qRef.text = row.questionText;
+    qRef.weight = row.weight;
+    qRef.evidenceGuidance = row.evidenceGuidance;
+    qRef.allowNa = row.allowNa;
+    if (!sameNewOptions) {
+      existingEntry.options = row.options.map((opt) => ({ ...opt }));
+      newOptionsByQuestionId.set(
+        qRef.id,
+        row.options.map((opt) => ({
+          id: generateId(),
+          questionId: qRef.id,
+          label: opt.label,
+          score: opt.score,
+          sortOrder: opt.sortOrder,
+          createdById: adminId,
+        }))
+      );
     }
   }
+
+  const newOptions = Array.from(newOptionsByQuestionId.values()).flat();
+  const replacementOptions = Array.from(
+    replacementOptionsByQuestionId.values()
+  ).flat();
 
   return {
     newCategories,
     newClauses,
+    clauseUpdates: Array.from(clauseUpdatesMap.values()),
     newQuestions,
+    updatedQuestions: Array.from(updatedQuestionsMap.values()),
     newOptions,
+    replacementOptions,
     newTargets,
+    skippedDuplicateCount,
     unknownDepartments: Array.from(unknownUnits),
   };
 }

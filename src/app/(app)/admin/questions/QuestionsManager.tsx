@@ -278,6 +278,7 @@ export function QuestionsManager({
     setMessage(null);
     const fd = new FormData();
     fd.append("file", importFile);
+    fd.append("standardId", importStandardId);
 
     startTransition(async () => {
       try {
@@ -311,6 +312,7 @@ export function QuestionsManager({
     const fd = new FormData();
     fd.append("file", importFile);
     fd.append("standardId", importStandardId);
+    fd.append("standardId", importStandardId);
 
     startTransition(async () => {
       try {
@@ -324,9 +326,13 @@ export function QuestionsManager({
           res.data.unknownDepartments.length > 0
             ? ` Kode unit belum terdaftar di Organisasi (${res.data.unknownDepartments.join(", ")}) disimpan tanpa target unit agar tidak terbuka ke unit lain. Daftarkan unit di menu Organisasi lalu sunting target atau impor ulang.`
             : "";
+        const clauseNote =
+          res.data.updatedClausesCount > 0
+            ? `, ${res.data.updatedClausesCount} judul klausul diperbarui`
+            : "";
         setMessage({
           tone: "ok",
-          text: `Berhasil mengimpor ${res.data.importedCount} pertanyaan ke ${targetStdLabel} (${res.data.skippedIssueCount} baris tidak lengkap dilewati).${unknownNote}`,
+          text: `Impor ke ${targetStdLabel} selesai: ${res.data.importedCount} pertanyaan baru ditambahkan, ${res.data.updatedCount} pertanyaan diperbarui, ${res.data.skippedDuplicateCount} pertanyaan identik dilewati${clauseNote} (${res.data.skippedIssueCount} baris tidak lengkap dilewati).${unknownNote}`,
         });
         setImportOpen(false);
         setPreview(null);
@@ -1020,7 +1026,10 @@ export function QuestionsManager({
                 <Select
                   id="imp-std"
                   value={importStandardId}
-                  onChange={(e) => setImportStandardId(e.target.value)}
+                  onChange={(e) => {
+                    setImportStandardId(e.target.value);
+                    setPreview(null);
+                  }}
                   required
                 >
                   <option value="">-- Pilih Standar ISO tujuan --</option>
@@ -1093,6 +1102,44 @@ export function QuestionsManager({
                   Tidak lengkap: <strong>{preview.issues.length}</strong>
                 </span>
               </div>
+
+              {preview.importSummary ? (
+                <div className="rounded-control border border-line bg-paper p-3 space-y-1 text-[13px] tabular-nums">
+                  <p className="font-semibold text-ink">
+                    Ringkasan sinkronisasi ke{" "}
+                    {selectedImportStandard?.code ?? "standar tujuan"}:
+                  </p>
+                  <p className="text-ink-soft">
+                    Bank Pertanyaan:{" "}
+                    <strong className="text-ink">
+                      {preview.importSummary.newQuestionsCount} baru
+                    </strong>
+                    ,{" "}
+                    <strong className="text-ink">
+                      {preview.importSummary.updatedQuestionsCount} diperbarui
+                    </strong>
+                    ,{" "}
+                    <strong className="text-ink">
+                      {preview.importSummary.skippedDuplicateCount} sama (dilewati)
+                    </strong>
+                  </p>
+                  <p className="text-ink-soft">
+                    Standar &amp; Klausul:{" "}
+                    <strong className="text-ink">
+                      {preview.importSummary.newCategoriesCount} kategori baru
+                    </strong>
+                    ,{" "}
+                    <strong className="text-ink">
+                      {preview.importSummary.newClausesCount} klausul baru
+                    </strong>
+                    ,{" "}
+                    <strong className="text-ink">
+                      {preview.importSummary.updatedClausesCount} judul klausul
+                      diperbarui
+                    </strong>
+                  </p>
+                </div>
+              ) : null}
 
               {(() => {
                 const registeredCodes = new Set(
@@ -1170,7 +1217,9 @@ export function QuestionsManager({
                 >
                   {isPending
                     ? "Mengimpor..."
-                    : `Impor ${preview.validRows.length} pertanyaan ke ${selectedImportStandard?.code ?? "standar tujuan"}`}
+                    : preview.importSummary
+                      ? `Terapkan impor (${preview.importSummary.newQuestionsCount} baru, ${preview.importSummary.updatedQuestionsCount} diperbarui)`
+                      : `Impor ${preview.validRows.length} pertanyaan ke ${selectedImportStandard?.code ?? "standar tujuan"}`}
                 </Button>
               </div>
             </div>

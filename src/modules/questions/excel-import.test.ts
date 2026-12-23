@@ -399,4 +399,157 @@ describe("parseQuestionWorkbook (PRD 6.3 & K3)", () => {
       questionText: "Apakah organisasi telah menetapkan isu strategis?",
     });
   });
+
+  it("melewati pertanyaan identik, memperbarui pertanyaan yang berbeda, dan memperbarui judul klausul yang berubah", () => {
+    let seq = 0;
+    const plan = buildExcelImportBatchPlan({
+      standardId: "std-1",
+      adminId: "admin-1",
+      existingCategories: [
+        {
+          id: "cat-1",
+          name: "Context of the Organization",
+          code: "CAT-1",
+          sortOrder: 1,
+        },
+      ],
+      existingClauses: [
+        {
+          id: "cls-41",
+          code: "4.1",
+          title: "Judul Lama 4.1",
+          sortOrder: 1,
+        },
+      ],
+      existingQuestions: [
+        {
+          id: "q-same",
+          categoryId: "cat-1",
+          clauseId: "cls-41",
+          text: "Bagaimana isu internal ditetapkan?",
+          weight: 1,
+          evidenceGuidance: "Register isu",
+          allowNa: false,
+          allUnits: false,
+          targetOrgUnitIds: ["unit-pcu"],
+          options: [
+            { label: "Belum", score: 10, sortOrder: 1 },
+            { label: "Sudah", score: 100, sortOrder: 2 },
+          ],
+        },
+        {
+          id: "q-diff",
+          categoryId: "cat-1",
+          clauseId: "cls-41",
+          text: "Bagaimana isu eksternal ditinjau?",
+          weight: 1,
+          evidenceGuidance: "Catatan lama",
+          allowNa: false,
+          allUnits: false,
+          targetOrgUnitIds: ["unit-pcu"],
+          options: [
+            { label: "Belum", score: 10, sortOrder: 1 },
+            { label: "Sudah", score: 100, sortOrder: 2 },
+          ],
+        },
+      ],
+      unitByCode: new Map([
+        ["PCU", "unit-pcu"],
+        ["FAR", "unit-far"],
+      ]),
+      generateId: () => `imp-${++seq}`,
+      validRows: [
+        // 1. Sama persis -> dilewati, tetapi judul klausul 4.1 berbeda -> diperbarui
+        {
+          rowNumber: 2,
+          categoryName: "Context of the Organization",
+          clauseCode: "4.1",
+          clauseTitle: "Memahami Organisasi dan Konteksnya",
+          questionText: "Bagaimana isu internal ditetapkan?",
+          departmentCodes: ["PCU"],
+          allDepartments: false,
+          weight: 1,
+          evidenceGuidance: "Register isu",
+          allowNa: false,
+          options: [
+            { label: "Belum", score: 10, sortOrder: 1 },
+            { label: "Sudah", score: 100, sortOrder: 2 },
+          ],
+        },
+        // 2. Soal sama tetapi bobot, panduan evidence, dan opsi berubah -> diperbarui
+        {
+          rowNumber: 3,
+          categoryName: "Context of the Organization",
+          clauseCode: "4.1",
+          clauseTitle: "Memahami Organisasi dan Konteksnya",
+          questionText: "Bagaimana isu eksternal ditinjau?",
+          departmentCodes: ["PCU"],
+          allDepartments: false,
+          weight: 2,
+          evidenceGuidance: "MoM Tinjauan Manajemen",
+          allowNa: true,
+          options: [
+            { label: "Belum ada", score: 20, sortOrder: 1 },
+            { label: "Sudah lengkap", score: 100, sortOrder: 2 },
+          ],
+        },
+        // 3. Teks sama dengan q-same tetapi untuk unit berbeda (FAR) -> dibuat baru untuk FAR
+        {
+          rowNumber: 4,
+          categoryName: "Context of the Organization",
+          clauseCode: "4.1",
+          clauseTitle: "Memahami Organisasi dan Konteksnya",
+          questionText: "Bagaimana isu internal ditetapkan?",
+          departmentCodes: ["FAR"],
+          allDepartments: false,
+          weight: 1,
+          evidenceGuidance: "Register isu",
+          allowNa: false,
+          options: [
+            { label: "Belum", score: 10, sortOrder: 1 },
+            { label: "Sudah", score: 100, sortOrder: 2 },
+          ],
+        },
+        // 4. Duplikat baris #3 dalam file Excel yang sama -> dilewati
+        {
+          rowNumber: 5,
+          categoryName: "Context of the Organization",
+          clauseCode: "4.1",
+          clauseTitle: "Memahami Organisasi dan Konteksnya",
+          questionText: "Bagaimana isu internal ditetapkan?",
+          departmentCodes: ["FAR"],
+          allDepartments: false,
+          weight: 1,
+          evidenceGuidance: "Register isu",
+          allowNa: false,
+          options: [
+            { label: "Belum", score: 10, sortOrder: 1 },
+            { label: "Sudah", score: 100, sortOrder: 2 },
+          ],
+        },
+      ],
+    });
+
+    expect(plan.newCategories).toHaveLength(0);
+    expect(plan.newClauses).toHaveLength(0);
+    expect(plan.clauseUpdates).toEqual([
+      { id: "cls-41", title: "Memahami Organisasi dan Konteksnya" },
+    ]);
+    expect(plan.skippedDuplicateCount).toBe(2);
+    expect(plan.newQuestions).toHaveLength(1);
+    expect(plan.newTargets).toHaveLength(1);
+    expect(plan.newTargets[0]?.orgUnitId).toBe("unit-far");
+    expect(plan.updatedQuestions).toEqual([
+      {
+        id: "q-diff",
+        categoryId: "cat-1",
+        text: "Bagaimana isu eksternal ditinjau?",
+        weight: 2,
+        evidenceGuidance: "MoM Tinjauan Manajemen",
+        allowNa: true,
+        optionsChanged: true,
+      },
+    ]);
+    expect(plan.replacementOptions).toHaveLength(2);
+  });
 });

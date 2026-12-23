@@ -35,9 +35,19 @@ export interface ExcelRowIssue {
   reasons: string[];
 }
 
+export interface ExcelImportSummary {
+  newCategoriesCount: number;
+  newClausesCount: number;
+  updatedClausesCount: number;
+  newQuestionsCount: number;
+  updatedQuestionsCount: number;
+  skippedDuplicateCount: number;
+}
+
 export interface ExcelImportPreview {
   sheetName: string;
   totalQuestionRows: number;
   validRows: ParsedQuestionRow[];
   issues: ExcelRowIssue[];
+  importSummary?: ExcelImportSummary;
 }

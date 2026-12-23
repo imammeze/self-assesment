@@ -11,6 +11,7 @@ import {
   buildExcelImportBatchPlan,
   parseQuestionWorkbook,
   type ExcelImportPreview,
+  type ExistingQuestionSnapshot,
 } from "./excel-import";
 import {
   buildQuestionFilterWhere,
@@ -435,12 +436,86 @@ export async function bulkDeleteQuestionsAction(
   return ok({ deletedCount, skippedUsedCount });
 }
 
+const IMPORT_BATCH_SIZE = 500;
+const IMPORT_UPDATE_CONCURRENCY = 20;
+
+async function insertInChunks<T>(
+  items: T[],
+  insertFn: (batch: T[]) => Promise<unknown>
+) {
+  for (let offset = 0; offset < items.length; offset += IMPORT_BATCH_SIZE) {
+    await insertFn(items.slice(offset, offset + IMPORT_BATCH_SIZE));
+  }
+}
+
+async function runUpdatesInChunks<T>(
+  items: T[],
+  updateFn: (item: T) => Promise<unknown>
+) {
+  for (let offset = 0; offset < items.length; offset += IMPORT_UPDATE_CONCURRENCY) {
+    await Promise.all(
+      items.slice(offset, offset + IMPORT_UPDATE_CONCURRENCY).map(updateFn)
+    );
+  }
+}
+
+async function loadStandardImportSnapshot(
+  client: Prisma.TransactionClient | typeof db,
+  standardId: string
+) {
+  const [existingCategories, existingClauses, rawQuestions] = await Promise.all([
+    client.category.findMany({
+      where: { standardId },
+      select: { id: true, name: true, code: true, sortOrder: true },
+    }),
+    client.clause.findMany({
+      where: { standardId },
+      select: { id: true, code: true, title: true, sortOrder: true },
+    }),
+    client.question.findMany({
+      where: { standardId, status: "ACTIVE" },
+      select: {
+        id: true,
+        categoryId: true,
+        clauseId: true,
+        text: true,
+        weight: true,
+        evidenceGuidance: true,
+        allowNa: true,
+        allUnits: true,
+        targets: { select: { orgUnitId: true } },
+        options: {
+          where: { status: "ACTIVE" },
+          orderBy: { sortOrder: "asc" },
+          select: { label: true, score: true, sortOrder: true },
+        },
+      },
+    }),
+  ]);
+
+  const existingQuestions: ExistingQuestionSnapshot[] = rawQuestions.map((q) => ({
+    id: q.id,
+    categoryId: q.categoryId,
+    clauseId: q.clauseId,
+    text: q.text,
+    weight: q.weight,
+    evidenceGuidance: q.evidenceGuidance,
+    allowNa: q.allowNa,
+    allUnits: q.allUnits,
+    targetOrgUnitIds: q.targets.map((t) => t.orgUnitId),
+    options: q.options,
+  }));
+
+  return { existingCategories, existingClauses, existingQuestions };
+}
+
 export async function previewExcelImportAction(
   formData: FormData
 ): Promise<ActionResult<ExcelImportPreview>> {
   const admin = await requireAdminSession();
   if (!admin) return fail("Akses ditolak.");
 
+  const standardId = String(formData.get("standardId") ?? "").trim();
   const file = formData.get("file");
   if (!(file instanceof File) || file.size === 0) {
     return fail("Pilih berkas Excel (.xlsx) terlebih dahulu.");
@@ -457,12 +532,39 @@ export async function previewExcelImportAction(
       file.arrayBuffer(),
       db.orgUnit.findMany({
         where: { isAuditable: true },
-        select: { code: true },
+        select: { id: true, code: true },
       }),
     ]);
     const preview = await parseQuestionWorkbook(buffer, {
       knownUnitCodes: auditableUnits.map((u) => u.code),
     });
+
+    if (standardId && preview.validRows.length > 0) {
+      const snapshot = await loadStandardImportSnapshot(db, standardId);
+      const unitByCode = new Map(
+        auditableUnits.map((u) => [u.code.toUpperCase(), u.id])
+      );
+      const plan = buildExcelImportBatchPlan({
+        standardId,
+        adminId: admin.id,
+        validRows: preview.validRows,
+        existingCategories: snapshot.existingCategories,
+        existingClauses: snapshot.existingClauses,
+        existingQuestions: snapshot.existingQuestions,
+        unitByCode,
+        generateId: randomUUID,
+      });
+
+      preview.importSummary = {
+        newCategoriesCount: plan.newCategories.length,
+        newClausesCount: plan.newClauses.length,
+        updatedClausesCount: plan.clauseUpdates.length,
+        newQuestionsCount: plan.newQuestions.length,
+        updatedQuestionsCount: plan.updatedQuestions.length,
+        skippedDuplicateCount: plan.skippedDuplicateCount,
+      };
+    }
+
     return ok(preview);
   } catch (err) {
     return fail(
@@ -471,22 +573,14 @@ export async function previewExcelImportAction(
   }
 }
 
-const IMPORT_BATCH_SIZE = 500;
-
-async function insertInChunks<T>(
-  items: T[],
-  insertFn: (batch: T[]) => Promise<unknown>
-) {
-  for (let offset = 0; offset < items.length; offset += IMPORT_BATCH_SIZE) {
-    await insertFn(items.slice(offset, offset + IMPORT_BATCH_SIZE));
-  }
-}
-
 export async function commitExcelImportAction(
   formData: FormData
 ): Promise<
   ActionResult<{
     importedCount: number;
+    updatedCount: number;
+    skippedDuplicateCount: number;
+    updatedClausesCount: number;
     skippedIssueCount: number;
     unknownDepartments: string[];
   }>
@@ -533,23 +627,15 @@ export async function commitExcelImportAction(
   try {
     const result = await db.$transaction(
       async (tx) => {
-        const [existingCategories, existingClauses] = await Promise.all([
-          tx.category.findMany({
-            where: { standardId },
-            select: { id: true, name: true, code: true, sortOrder: true },
-          }),
-          tx.clause.findMany({
-            where: { standardId },
-            select: { id: true, code: true, sortOrder: true },
-          }),
-        ]);
+        const snapshot = await loadStandardImportSnapshot(tx, standardId);
 
         const plan = buildExcelImportBatchPlan({
           standardId,
           adminId: admin.id,
           validRows: preview.validRows,
-          existingCategories,
-          existingClauses,
+          existingCategories: snapshot.existingCategories,
+          existingClauses: snapshot.existingClauses,
+          existingQuestions: snapshot.existingQuestions,
           unitByCode,
           generateId: randomUUID,
         });
@@ -559,6 +645,12 @@ export async function commitExcelImportAction(
         );
         await insertInChunks(plan.newClauses, (batch) =>
           tx.clause.createMany({ data: batch })
+        );
+        await runUpdatesInChunks(plan.clauseUpdates, (clause) =>
+          tx.clause.update({
+            where: { id: clause.id },
+            data: { title: clause.title },
+          })
         );
         await insertInChunks(plan.newQuestions, (batch) =>
           tx.question.createMany({ data: batch })
@@ -570,7 +662,37 @@ export async function commitExcelImportAction(
           tx.questionTargetUnit.createMany({ data: batch })
         );
 
-        const count = plan.newQuestions.length;
+        if (plan.updatedQuestions.length > 0) {
+          const optionChangedQuestionIds = plan.updatedQuestions
+            .filter((q) => q.optionsChanged)
+            .map((q) => q.id);
+          if (optionChangedQuestionIds.length > 0) {
+            await tx.questionOption.deleteMany({
+              where: { questionId: { in: optionChangedQuestionIds } },
+            });
+            await insertInChunks(plan.replacementOptions, (batch) =>
+              tx.questionOption.createMany({ data: batch })
+            );
+          }
+
+          await runUpdatesInChunks(plan.updatedQuestions, (question) =>
+            tx.question.update({
+              where: { id: question.id },
+              data: {
+                categoryId: question.categoryId,
+                text: question.text,
+                weight: question.weight,
+                evidenceGuidance: question.evidenceGuidance,
+                allowNa: question.allowNa,
+              },
+            })
+          );
+        }
+
+        const importedCount = plan.newQuestions.length;
+        const updatedCount = plan.updatedQuestions.length;
+        const updatedClausesCount = plan.clauseUpdates.length;
+        const skippedDuplicateCount = plan.skippedDuplicateCount;
 
         await recordAuditLog(tx, {
           actorId: admin.id,
@@ -578,17 +700,23 @@ export async function commitExcelImportAction(
           action: "QUESTIONS_IMPORTED_EXCEL",
           entityType: "IsoStandard",
           entityId: standardId,
-          summary: `Mengimpor ${count} pertanyaan ke ${standard.code} dari lembar '${preview.sheetName}' (${preview.issues.length} baris tidak lengkap dilewati)`,
+          summary: `Impor Excel ke ${standard.code} dari '${preview.sheetName}': ${importedCount} soal baru, ${updatedCount} soal diperbarui, ${skippedDuplicateCount} soal sama dilewati, ${updatedClausesCount} judul klausul diperbarui (${preview.issues.length} baris tidak lengkap dilewati)`,
           metadata: {
             sheetName: preview.sheetName,
-            importedCount: count,
+            importedCount,
+            updatedCount,
+            skippedDuplicateCount,
+            updatedClausesCount,
             skippedIssueCount: preview.issues.length,
             unknownDepartments: plan.unknownDepartments,
           },
         });
 
         return {
-          importedCount: count,
+          importedCount,
+          updatedCount,
+          skippedDuplicateCount,
+          updatedClausesCount,
           unknownDepartments: plan.unknownDepartments,
         };
       },
@@ -600,6 +728,9 @@ export async function commitExcelImportAction(
     revalidatePath("/admin/standards");
     return ok({
       importedCount: result.importedCount,
+      updatedCount: result.updatedCount,
+      skippedDuplicateCount: result.skippedDuplicateCount,
+      updatedClausesCount: result.updatedClausesCount,
       skippedIssueCount: preview.issues.length,
       unknownDepartments: result.unknownDepartments,
     });
