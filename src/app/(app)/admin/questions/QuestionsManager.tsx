@@ -954,11 +954,21 @@ export function QuestionsManager({
               required
             >
               <option value="">Pilih kategori</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.code} - {c.name}
-                </option>
-              ))}
+              {standards.map((std) => {
+                const stdCategories = categories.filter(
+                  (c) => c.standardId === std.id
+                );
+                if (stdCategories.length === 0) return null;
+                return (
+                  <optgroup key={std.id} label={std.code}>
+                    {stdCategories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} - {c.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                );
+              })}
             </Select>
           </Field>
           <Field id="bulk-w" label="Bobot baru" required>
