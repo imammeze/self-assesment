@@ -36,3 +36,7 @@ export const toggleUserActiveSchema = z.object({
 export const issueResetLinkSchema = z.object({
   id: z.string().min(1),
 });
+
+export const deleteUserSchema = z.object({
+  id: z.string().min(1),
+});

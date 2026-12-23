@@ -1,13 +1,16 @@
 "use server";
 
+import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
 import { fail, ok, type ActionResult } from "@/lib/action-result";
 import { generateSecureToken, hashPassword, hashToken } from "@/lib/auth";
 import { getCurrentUser } from "@/lib/rbac";
 import { recordAuditLog } from "@/modules/audit-log";
+import { getUserDeleteBlockReason } from "./delete-guard";
 import {
   createUserSchema,
+  deleteUserSchema,
   issueResetLinkSchema,
   toggleUserActiveSchema,
   updateUserSchema,
@@ -240,4 +243,101 @@ export async function issueResetLinkAction(
   });
 
   return ok({ setupPath: `/setup-password?token=${setupToken}` });
+}
+
+export async function deleteUserAction(
+  input: unknown
+): Promise<ActionResult<{ id: string }>> {
+  const admin = await requireAdminSession();
+  if (!admin) return fail("Akses ditolak.");
+
+  const parsed = deleteUserSchema.safeParse(input);
+  if (!parsed.success) return fail("ID akun tidak valid.");
+
+  const targetId = parsed.data.id;
+
+  const [
+    target,
+    activeAdminCount,
+    answersCount,
+    evidencesCount,
+    findingsCount,
+    findingProgressCount,
+  ] = await Promise.all([
+    db.user.findUnique({
+      where: { id: targetId },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        isAdmin: true,
+        isActive: true,
+        _count: {
+          select: {
+            auditorAssignments: true,
+          },
+        },
+      },
+    }),
+    db.user.count({ where: { isAdmin: true, isActive: true } }),
+    db.answer.count({
+      where: { OR: [{ createdById: targetId }, { reviewedById: targetId }] },
+    }),
+    db.evidence.count({ where: { createdById: targetId } }),
+    db.finding.count({
+      where: { OR: [{ createdById: targetId }, { verifiedById: targetId }] },
+    }),
+    db.findingProgress.count({ where: { createdById: targetId } }),
+  ]);
+
+  if (!target) {
+    return fail("Akun tidak ditemukan.");
+  }
+
+  const blockReason = getUserDeleteBlockReason({
+    targetUserId: target.id,
+    currentAdminId: admin.id,
+    isTargetActiveAdmin: target.isAdmin && target.isActive,
+    activeAdminCount,
+    counts: {
+      auditorAssignmentsCount: target._count.auditorAssignments,
+      answersCount,
+      evidencesCount,
+      findingsCount,
+      findingProgressCount,
+    },
+  });
+
+  if (blockReason) {
+    return fail(blockReason);
+  }
+
+  try {
+    await db.$transaction(async (tx) => {
+      await tx.user.delete({ where: { id: target.id } });
+      await recordAuditLog(tx, {
+        actorId: admin.id,
+        actorEmail: admin.email,
+        action: "USER_DELETED",
+        entityType: "User",
+        entityId: target.id,
+        summary: `Menghapus akun ${target.email} (${target.name})`,
+      });
+    });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError) {
+      if (err.code === "P2003") {
+        return fail(
+          "Akun masih terhubung dengan data audit sehingga tidak dapat dihapus. Gunakan tombol Nonaktifkan."
+        );
+      }
+      if (err.code === "P2025") {
+        return fail("Akun sudah tidak ditemukan.");
+      }
+    }
+    return fail("Gagal menghapus akun. Silakan coba lagi.");
+  }
+
+  revalidatePath("/admin/users");
+  return ok({ id: target.id });
 }

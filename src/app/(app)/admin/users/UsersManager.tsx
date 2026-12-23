@@ -8,6 +8,7 @@ import { Field, Input } from "@/components/ui/Field";
 import { NeutralMark } from "@/components/ui/StatusMark";
 import {
   createUserAction,
+  deleteUserAction,
   issueResetLinkAction,
   toggleUserActiveAction,
   updateUserAction,
@@ -71,6 +72,10 @@ export function UsersManager({
   const [editIsAdmin, setEditIsAdmin] = useState(false);
   const [editUnitIds, setEditUnitIds] = useState<string[]>([]);
   const [editStdIds, setEditStdIds] = useState<string[]>([]);
+
+  // Delete modal state
+  const [deletingUser, setDeletingUser] = useState<UserRow | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   function toggleValue(list: string[], id: string): string[] {
     return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
@@ -180,6 +185,30 @@ export function UsersManager({
     });
   }
 
+  function handleConfirmDelete() {
+    if (!deletingUser) return;
+    const targetUser = deletingUser;
+    setDeleteError(null);
+    setMessage(null);
+    startTransition(async () => {
+      try {
+        const res = await deleteUserAction({ id: targetUser.id });
+        if (!res.ok) {
+          setDeleteError(res.error);
+          return;
+        }
+        setDeletingUser(null);
+        setMessage({
+          tone: "ok",
+          text: `Akun ${targetUser.email} (${targetUser.name}) berhasil dihapus.`,
+        });
+        router.refresh();
+      } catch {
+        setDeleteError("Terjadi gangguan saat menghapus akun. Silakan coba lagi.");
+      }
+    });
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -270,14 +299,27 @@ export function UsersManager({
                       Tautan sandi
                     </Button>
                     {u.id !== currentAdminId ? (
-                      <Button
-                        size="sm"
-                        variant={u.isActive ? "danger" : "secondary"}
-                        disabled={isPending}
-                        onClick={() => handleToggleActive(u)}
-                      >
-                        {u.isActive ? "Nonaktifkan" : "Aktifkan"}
-                      </Button>
+                      <>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={isPending}
+                          onClick={() => handleToggleActive(u)}
+                        >
+                          {u.isActive ? "Nonaktifkan" : "Aktifkan"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={isPending}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setDeletingUser(u);
+                          }}
+                        >
+                          Hapus
+                        </Button>
+                      </>
                     ) : null}
                   </div>
                 </td>
@@ -495,6 +537,61 @@ export function UsersManager({
             </Button>
           </div>
         </form>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(deletingUser)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeletingUser(null);
+            setDeleteError(null);
+          }
+        }}
+        title="Hapus Akun Pengguna"
+        description={
+          deletingUser
+            ? `${deletingUser.name} (${deletingUser.email})`
+            : undefined
+        }
+        maxWidthClass="max-w-md"
+      >
+        {deletingUser ? (
+          <div className="space-y-4">
+            <p className="text-[14px] text-ink">
+              Anda akan menghapus akun <strong>{deletingUser.name}</strong> (
+              {deletingUser.email}) secara permanen.
+            </p>
+            <p className="rounded-control border border-line bg-paper px-3 py-2 text-[13px] text-ink-soft">
+              Akun hanya dapat dihapus jika belum pernah memiliki penugasan
+              auditor maupun riwayat pengerjaan atau tinjauan audit.
+            </p>
+
+            {deleteError ? (
+              <div
+                role="alert"
+                className="rounded-control border border-danger bg-status-major-bg/50 px-3 py-2 text-[13px] text-danger"
+              >
+                {deleteError}
+              </div>
+            ) : null}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                variant="secondary"
+                onClick={() => setDeletingUser(null)}
+              >
+                Batal
+              </Button>
+              <Button
+                variant="danger"
+                disabled={isPending}
+                onClick={handleConfirmDelete}
+              >
+                {isPending ? "Menghapus..." : "Hapus akun"}
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </Dialog>
     </div>
   );
